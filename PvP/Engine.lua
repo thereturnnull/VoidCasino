@@ -25,6 +25,7 @@ local state = {
     initialized   = false,
     selectedMode  = "CRAPS",
     openChannel   = "GUILD",
+    lobbyTab      = "DIRECT",
     startCap      = 10000,
     incoming      = {}, -- [matchId] = { matchId, modeId, wager, peerTarget, peerDisplay, expiresAt, startCap }
     openTables    = {}, -- [offerId] = { offerId, modeId, wager, channel, hostTarget, hostDisplay, expiresAt }
@@ -39,10 +40,13 @@ local ui = {
     lobby         = nil,
     toast         = nil,
     shells        = {}, -- [modeId] = shellObj
-    modeBtns      = {},
-    chanBtns      = {},
+    modeDropdown  = nil,
+    chanDropdown  = nil,
+    capDropdown   = nil,
     incomingRows  = {},
     openRows      = {},
+    incEmpty      = nil,
+    openEmpty     = nil,
     statsText     = nil,
     wagerTitle    = nil,
     wagerInput    = nil,
@@ -51,11 +55,15 @@ local ui = {
     wagerMax      = nil,
     capRow        = nil,
     capInput      = nil,
-    capPresets    = {},
+    matchSection  = nil,
+    tabDirectBtn  = nil,
+    tabOpenBtn    = nil,
+    directPane    = nil,
+    openPane      = nil,
+    openModeHint  = nil,
     oppInput      = nil,
     chalBtn       = nil,
     postBtn       = nil,
-    notifyInfo    = nil,
     statusText    = nil,
     statusActBtn  = nil,
 }
@@ -1197,6 +1205,19 @@ local function SelectOpenChannel(chan)
     PvP:RefreshUI()
 end
 
+local function SelectLobbyTab(tab)
+    state.lobbyTab = (tab == "OPEN") and "OPEN" or "DIRECT"
+    PvP:RefreshUI()
+end
+
+local function MatchCapPreset(val)
+    local n = tonumber(val)
+    if n == 100 or n == 1000 or n == 10000 or n == 100000 then
+        return n
+    end
+    return "CUSTOM"
+end
+
 function PvP:RefreshUI()
     for _, shell in pairs(ui.shells) do
         shell:Refresh()
@@ -1212,15 +1233,12 @@ function PvP:RefreshUI()
     local stats = (ns.db and ns.db.pvpStats) or { wins = 0, losses = 0, draws = 0, netProfit = 0, streak = 0 }
     local net = stats.netProfit or 0
     local netCol = (net >= 0) and "|cff42d98f+" or "|cffe63946"
-    ui.statsText:SetText(string.format("PvP: |cffffffff%dW-%dL-%dD|r  %s%.2f C|r  |cff888899Streak:%d|r",
+    ui.statsText:SetText(string.format("|cff888899Record:|r |cffffffff%dW-%dL-%dD|r  %s%.2f C|r  |cff888899Streak:%d|r",
         stats.wins or 0, stats.losses or 0, stats.draws or 0, netCol, net, stats.streak or 0))
 
-    -- Mode Selector Highlights
-    for id, btn in pairs(ui.modeBtns) do
-        local sel = (id == state.selectedMode)
-        btn.isPrimary = sel
-        btn.customCol = sel and COLORS.purpleBtn or COLORS.bgInput
-        ns.StyleBox(btn, btn.customCol, sel and COLORS.purpleBright or COLORS.border)
+    -- Mode Dropdown Sync
+    if ui.modeDropdown and ui.modeDropdown:GetValue() ~= state.selectedMode then
+        ui.modeDropdown:SetValue(state.selectedMode, true)
     end
 
     -- Wager & Optional Start Cap Controls vs Coming Soon Placeholder Lock
@@ -1231,6 +1249,15 @@ function PvP:RefreshUI()
 
     if ui.capRow then
         ui.capRow:SetShown(showCap and true or false)
+    end
+
+    if ui.matchSection then
+        ui.matchSection:ClearAllPoints()
+        if showCap and ui.capRow then
+            ui.matchSection:SetPoint("TOPLEFT", ui.capRow, "BOTTOMLEFT", 0, -10)
+        else
+            ui.matchSection:SetPoint("TOPLEFT", ui.wagerInput, "BOTTOMLEFT", 0, -14)
+        end
     end
 
     if isComingSoon then
@@ -1249,17 +1276,41 @@ function PvP:RefreshUI()
         ns.SetButtonEnabled(ui.wagerMax, true)
     end
 
-    -- Channel Buttons
-    for ch, btn in pairs(ui.chanBtns) do
-        local sel = (ch == state.openChannel)
-        btn.isPrimary = sel
-        btn.customCol = sel and COLORS.purpleBtn or COLORS.bgInput
-        ns.StyleBox(btn, btn.customCol, sel and COLORS.purpleBright or COLORS.border)
+    -- Channel Dropdown Sync
+    if ui.chanDropdown and ui.chanDropdown:GetValue() ~= state.openChannel then
+        ui.chanDropdown:SetValue(state.openChannel, true)
     end
 
     local busy = self:IsBusy()
     local inMPRoom = self:IsInMPRoom()
     local mpRoom = self.GetActiveMPRoom and self:GetActiveMPRoom() or nil
+
+    if state.hostedOffer or (mpRoom and mpRoom.isHost) then
+        state.lobbyTab = "OPEN"
+    end
+
+    local isDirectTab = (state.lobbyTab ~= "OPEN")
+    if ui.tabDirectBtn and ui.tabOpenBtn then
+        ui.tabDirectBtn.isPrimary = isDirectTab
+        ui.tabDirectBtn.customCol = isDirectTab and COLORS.purpleBtn or COLORS.bgInput
+        ns.StyleBox(ui.tabDirectBtn, ui.tabDirectBtn.customCol, isDirectTab and COLORS.purpleBright or COLORS.border)
+
+        ui.tabOpenBtn.isPrimary = not isDirectTab
+        ui.tabOpenBtn.customCol = (not isDirectTab) and COLORS.purpleBtn or COLORS.bgInput
+        ns.StyleBox(ui.tabOpenBtn, ui.tabOpenBtn.customCol, (not isDirectTab) and COLORS.purpleBright or COLORS.border)
+    end
+    if ui.directPane then ui.directPane:SetShown(isDirectTab) end
+    if ui.openPane then ui.openPane:SetShown(not isDirectTab) end
+
+    if ui.openModeHint then
+        if isComingSoon then
+            ui.openModeHint:SetText("|cfff5c747Mode coming soon — hosting locked.|r")
+        elseif isMPMode then
+            ui.openModeHint:SetText("|cff888899Hosts a 2-40P elimination room on channel.|r")
+        else
+            ui.openModeHint:SetText("|cff888899Broadcasts a 1v1 open table invite.|r")
+        end
+    end
 
     ns.SetButtonEnabled(ui.chalBtn, not busy and not inMPRoom and not state.outgoing and not isComingSoon)
     if state.hostedOffer then
@@ -1280,14 +1331,6 @@ function PvP:RefreshUI()
         ui.postBtn.customCol = COLORS.purpleBtn
         ns.StyleBox(ui.postBtn, COLORS.purpleBtn, COLORS.purpleBright)
         ns.SetButtonEnabled(ui.postBtn, not busy and not inMPRoom and not isComingSoon)
-    end
-
-    -- Alert Mode Indicator
-    local notifyMode = ns.Settings and ns.Settings.GetPvPNotifyMode() or "TOAST"
-    if notifyMode == "TOAST" then
-        ui.notifyInfo:SetText("|cff888899Alerts:|r |cffd8b4fePopup Toast|r")
-    else
-        ui.notifyInfo:SetText("|cff888899Alerts:|r |cfff5c747Chat Only|r")
     end
 
     -- Incoming Direct Challenges List (Top 3)
@@ -1313,6 +1356,9 @@ function PvP:RefreshUI()
             row.matchId = nil
             row:Hide()
         end
+    end
+    if ui.incEmpty then
+        ui.incEmpty:SetShown(#incList == 0)
     end
 
     -- Open Tables List (Top 5: 1v1 + Multi-Player Rooms)
@@ -1371,6 +1417,9 @@ function PvP:RefreshUI()
             row:Hide()
         end
     end
+    if ui.openEmpty then
+        ui.openEmpty:SetShown(#openList == 0)
+    end
 
     -- Bottom Status Strip
     if state.match then
@@ -1416,29 +1465,10 @@ function PvP:BuildLobby(parent)
     left:SetSize(256, 340)
     ns.StyleBox(left, COLORS.bgPanel, COLORS.border)
 
-    local statsBox = CreateFrame("Frame", nil, left)
-    statsBox:SetPoint("TOPLEFT", 8, -6)
-    statsBox:SetPoint("TOPRIGHT", -8, -6)
-    statsBox:SetHeight(22)
-    ns.StyleBox(statsBox, COLORS.bgInput, COLORS.border)
-
-    ui.statsText = statsBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    ui.statsText:SetPoint("CENTER", 0, 0)
-
     local modeLbl = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    modeLbl:SetPoint("TOPLEFT", 10, -32)
+    modeLbl:SetPoint("TOPLEFT", 10, -10)
     modeLbl:SetText("|cff888899Game Mode:|r")
 
-    local modeCount = math.max(1, #ns.PvPOrder)
-    local mGap = 4
-    local mW = math.floor((236 - mGap * (modeCount - 1)) / modeCount)
-    for i, info in ipairs(ns.PvPOrder) do
-        local btn = ns.CreateCustomButton(left, mW, 22, info.tag, false)
-        btn.label:SetFontObject("GameFontHighlightSmall")
-        btn:SetPoint("TOPLEFT", 10 + (i - 1) * (mW + mGap), -44)
-        btn:SetScript("OnClick", function() SelectLobbyMode(info.id) end)
-        ui.modeBtns[info.id] = btn
-    end
     state.selectedMode = nil
     for _, info in ipairs(ns.PvPOrder) do
         if not info.isPlaceholder then
@@ -1450,11 +1480,29 @@ function PvP:BuildLobby(parent)
         state.selectedMode = ns.PvPOrder[1].id
     end
 
-    ui.wagerTitle = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    ui.wagerTitle:SetPoint("TOPLEFT", 10, -70)
+    local modeOpts = {}
+    for _, info in ipairs(ns.PvPOrder) do
+        local suffix = info.isPlaceholder and " (Soon)" or (info.supportsMultiPlayer and " (1v1 / 2-40P)" or " (1v1)")
+        table.insert(modeOpts, {
+            value    = info.id,
+            label    = info.label .. suffix,
+            disabled = false,
+        })
+    end
+    ui.modeDropdown = ns.CreateDropdown(left, 236, 24, {
+        onChange = function(val)
+            SelectLobbyMode(val)
+        end,
+    })
+    ui.modeDropdown:SetPoint("TOPLEFT", 10, -24)
+    ui.modeDropdown:SetOptions(modeOpts)
+    ui.modeDropdown:SetValue(state.selectedMode, true)
 
-    ui.wagerInput = ns.CreateEditBox(left, 108, 22, "10.00")
-    ui.wagerInput:SetPoint("TOPLEFT", 10, -82)
+    ui.wagerTitle = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ui.wagerTitle:SetPoint("TOPLEFT", 10, -56)
+
+    ui.wagerInput = ns.CreateEditBox(left, 106, 24, "10.00")
+    ui.wagerInput:SetPoint("TOPLEFT", 10, -70)
 
     local function ScaleWager(mult, isMax)
         local credits = ns.db and ns.db.credits or 0
@@ -1467,54 +1515,97 @@ function PvP:BuildLobby(parent)
         ui.wagerInput:SetText(string.format("%.2f", nxt))
     end
 
-    ui.wagerHalf = ns.CreateCustomButton(left, 38, 22, "1/2", false)
+    ui.wagerHalf = ns.CreateCustomButton(left, 38, 24, "1/2", false)
     ui.wagerHalf.label:SetFontObject("GameFontHighlightSmall")
     ui.wagerHalf:SetPoint("LEFT", ui.wagerInput, "RIGHT", 4, 0)
     ui.wagerHalf:SetScript("OnClick", function() ScaleWager(0.5, false) end)
 
-    ui.wager2x = ns.CreateCustomButton(left, 38, 22, "2x", false)
+    ui.wager2x = ns.CreateCustomButton(left, 38, 24, "2x", false)
     ui.wager2x.label:SetFontObject("GameFontHighlightSmall")
     ui.wager2x:SetPoint("LEFT", ui.wagerHalf, "RIGHT", 4, 0)
     ui.wager2x:SetScript("OnClick", function() ScaleWager(2.0, false) end)
 
-    ui.wagerMax = ns.CreateCustomButton(left, 44, 22, "Max", false)
+    ui.wagerMax = ns.CreateCustomButton(left, 44, 24, "Max", false)
     ui.wagerMax.label:SetFontObject("GameFontHighlightSmall")
     ui.wagerMax:SetPoint("LEFT", ui.wager2x, "RIGHT", 4, 0)
     ui.wagerMax:SetScript("OnClick", function() ScaleWager(1.0, true) end)
 
     local capRow = CreateFrame("Frame", nil, left)
-    capRow:SetPoint("TOPLEFT", 10, -108)
-    capRow:SetSize(236, 22)
+    capRow:SetPoint("TOPLEFT", 10, -102)
+    capRow:SetSize(236, 40)
     capRow:Hide()
     ui.capRow = capRow
 
     local capLbl = capRow:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    capLbl:SetPoint("LEFT", 0, 0)
-    capLbl:SetText("|cff888899Cap:|r")
+    capLbl:SetPoint("TOPLEFT", 0, 0)
+    capLbl:SetText("|cff888899Start Cap:|r")
 
-    ui.capInput = ns.CreateEditBox(capRow, 60, 22, "10000")
-    ui.capInput:SetPoint("LEFT", capLbl, "RIGHT", 4, 0)
+    ui.capDropdown = ns.CreateDropdown(capRow, 126, 24, {
+        onChange = function(val)
+            if val == "CUSTOM" then
+                if ui.capInput then ui.capInput:SetFocus() end
+                return
+            end
+            state.startCap = SanitizeStartCap(val)
+            if ui.capInput then
+                ui.capInput:SetText(tostring(state.startCap))
+            end
+        end,
+    })
+    ui.capDropdown:SetPoint("TOPLEFT", 0, -14)
+    ui.capDropdown:SetOptions({
+        { value = 100,      label = "100" },
+        { value = 1000,     label = "1,000" },
+        { value = 10000,    label = "10,000" },
+        { value = 100000,   label = "100,000" },
+        { value = "CUSTOM", label = "Custom" },
+    })
+    ui.capDropdown:SetValue(MatchCapPreset(state.startCap), true)
 
-    local capPresetSpecs = { { 100, "100" }, { 1000, "1K" }, { 10000, "10K" }, { 100000, "100K" } }
-    for idx, spec in ipairs(capPresetSpecs) do
-        local pBtn = ns.CreateCustomButton(capRow, 34, 22, spec[2], false)
-        pBtn.label:SetFontObject("GameFontHighlightSmall")
-        pBtn:SetPoint("LEFT", ui.capInput, "RIGHT", 4 + (idx - 1) * 36, 0)
-        pBtn:SetScript("OnClick", function()
-            state.startCap = spec[1]
-            ui.capInput:SetText(tostring(spec[1]))
-        end)
-        ui.capPresets[idx] = pBtn
-    end
+    ui.capInput = ns.CreateEditBox(capRow, 104, 24, tostring(state.startCap))
+    ui.capInput:SetPoint("LEFT", ui.capDropdown, "RIGHT", 6, 0)
+    ui.capInput:SetScript("OnTextChanged", function(self, userInput)
+        if not userInput then return end
+        local n = tonumber(self:GetText())
+        if n and n >= 2 then
+            state.startCap = SanitizeStartCap(n)
+            if ui.capDropdown then
+                ui.capDropdown:SetValue(MatchCapPreset(state.startCap), true)
+            end
+        elseif ui.capDropdown then
+            ui.capDropdown:SetValue("CUSTOM", true)
+        end
+    end)
 
-    local oppLbl = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    oppLbl:SetPoint("TOPLEFT", 10, -134)
-    oppLbl:SetText("|cff888899Direct 1v1 Challenge (Whisper):|r")
+    -- Segmented Match Hosting Section (Direct 1v1 | Open Table)
+    local matchSection = CreateFrame("Frame", nil, left)
+    matchSection:SetPoint("TOPLEFT", ui.wagerInput, "BOTTOMLEFT", 0, -14)
+    matchSection:SetSize(236, 140)
+    ui.matchSection = matchSection
 
-    ui.oppInput = ns.CreateEditBox(left, 168, 22, "")
-    ui.oppInput:SetPoint("TOPLEFT", 10, -146)
+    ui.tabDirectBtn = ns.CreateCustomButton(matchSection, 116, 24, "Direct 1v1", true)
+    ui.tabDirectBtn.label:SetFontObject("GameFontHighlightSmall")
+    ui.tabDirectBtn:SetPoint("TOPLEFT", 0, 0)
+    ui.tabDirectBtn:SetScript("OnClick", function() SelectLobbyTab("DIRECT") end)
 
-    local targetBtn = ns.CreateCustomButton(left, 64, 22, "Target", false)
+    ui.tabOpenBtn = ns.CreateCustomButton(matchSection, 116, 24, "Open Table", false)
+    ui.tabOpenBtn.label:SetFontObject("GameFontHighlightSmall")
+    ui.tabOpenBtn:SetPoint("TOPRIGHT", 0, 0)
+    ui.tabOpenBtn:SetScript("OnClick", function() SelectLobbyTab("OPEN") end)
+
+    local directPane = CreateFrame("Frame", nil, matchSection)
+    directPane:SetPoint("TOPLEFT", 0, -32)
+    directPane:SetPoint("BOTTOMRIGHT", 0, 0)
+    ui.directPane = directPane
+
+    local oppLbl = directPane:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    oppLbl:SetPoint("TOPLEFT", 0, 0)
+    oppLbl:SetText("|cff888899Opponent (Whisper):|r")
+
+    ui.oppInput = ns.CreateEditBox(directPane, 166, 24, "")
+    ui.oppInput:SetPoint("TOPLEFT", 0, -14)
+
+    local targetBtn = ns.CreateCustomButton(directPane, 66, 24, "Target", false)
     targetBtn.label:SetFontObject("GameFontHighlightSmall")
     targetBtn:SetPoint("LEFT", ui.oppInput, "RIGHT", 4, 0)
     targetBtn:SetScript("OnClick", function()
@@ -1529,30 +1620,43 @@ function PvP:BuildLobby(parent)
         DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Select another player as your target first.")
     end)
 
-    ui.chalBtn = ns.CreateCustomButton(left, 236, 22, "Send 1v1 Challenge", true)
+    ui.chalBtn = ns.CreateCustomButton(directPane, 236, 28, "Send 1v1 Challenge", true)
     ui.chalBtn.label:SetFontObject("GameFontHighlightSmall")
-    ui.chalBtn:SetPoint("TOPLEFT", 10, -171)
+    ui.chalBtn:SetPoint("TOPLEFT", 0, -48)
     ui.chalBtn:SetScript("OnClick", function()
         local capVal = ui.capInput and ui.capInput:GetText() or state.startCap
         PvP:SendDirectChallenge(ui.oppInput:GetText(), state.selectedMode, ui.wagerInput:GetText(), capVal)
     end)
 
-    local openLbl = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    openLbl:SetPoint("TOPLEFT", 10, -198)
-    openLbl:SetText("|cff888899Open Table Broadcast:|r")
+    local openPane = CreateFrame("Frame", nil, matchSection)
+    openPane:SetPoint("TOPLEFT", 0, -32)
+    openPane:SetPoint("BOTTOMRIGHT", 0, 0)
+    openPane:Hide()
+    ui.openPane = openPane
 
-    local channels = { { id = "GUILD", lbl = "Guild" }, { id = "PARTY", lbl = "Party" }, { id = "RAID", lbl = "Raid" } }
-    for i, ch in ipairs(channels) do
-        local btn = ns.CreateCustomButton(left, 76, 20, ch.lbl, false)
-        btn.label:SetFontObject("GameFontHighlightSmall")
-        btn:SetPoint("TOPLEFT", 10 + (i - 1) * 80, -210)
-        btn:SetScript("OnClick", function() SelectOpenChannel(ch.id) end)
-        ui.chanBtns[ch.id] = btn
-    end
+    local openLbl = openPane:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    openLbl:SetPoint("TOPLEFT", 0, 0)
+    openLbl:SetText("|cff888899Broadcast Channel:|r")
 
-    ui.postBtn = ns.CreateCustomButton(left, 236, 22, "Post Open Table", true)
+    ui.chanDropdown = ns.CreateDropdown(openPane, 236, 24, {
+        onChange = function(val)
+            SelectOpenChannel(val)
+        end,
+    })
+    ui.chanDropdown:SetPoint("TOPLEFT", 0, -14)
+    ui.chanDropdown:SetOptions({
+        { value = "GUILD", label = "Guild" },
+        { value = "PARTY", label = "Party" },
+        { value = "RAID",  label = "Raid" },
+    })
+    ui.chanDropdown:SetValue(state.openChannel, true)
+
+    ui.openModeHint = openPane:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ui.openModeHint:SetPoint("TOPLEFT", 0, -44)
+
+    ui.postBtn = ns.CreateCustomButton(openPane, 236, 28, "Post Open Table", true)
     ui.postBtn.label:SetFontObject("GameFontHighlightSmall")
-    ui.postBtn:SetPoint("TOPLEFT", 10, -234)
+    ui.postBtn:SetPoint("TOPLEFT", 0, -64)
     ui.postBtn:SetScript("OnClick", function()
         local selMod = GetModeInfo(state.selectedMode)
         local mpRoom = PvP.GetActiveMPRoom and PvP:GetActiveMPRoom() or nil
@@ -1568,22 +1672,6 @@ function PvP:BuildLobby(parent)
         end
     end)
 
-    local footerBox = CreateFrame("Frame", nil, left)
-    footerBox:SetPoint("BOTTOMLEFT", 8, 6)
-    footerBox:SetPoint("BOTTOMRIGHT", -8, 6)
-    footerBox:SetHeight(28)
-    ns.StyleBox(footerBox, COLORS.bgInput, COLORS.border)
-
-    ui.notifyInfo = footerBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    ui.notifyInfo:SetPoint("LEFT", 8, 0)
-
-    local settingsShortcut = ns.CreateCustomButton(footerBox, 68, 20, "Settings", false)
-    settingsShortcut.label:SetFontObject("GameFontHighlightSmall")
-    settingsShortcut:SetPoint("RIGHT", -5, 0)
-    settingsShortcut:SetScript("OnClick", function()
-        if ns.OpenSettingsDrawer then ns.OpenSettingsDrawer() end
-    end)
-
     -- Right Browser Panel (530x340)
     local right = CreateFrame("Frame", nil, lobby)
     right:SetPoint("TOPLEFT", left, "TOPRIGHT", 10, 0)
@@ -1593,6 +1681,13 @@ function PvP:BuildLobby(parent)
     local incTitle = right:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     incTitle:SetPoint("TOPLEFT", 12, -10)
     incTitle:SetText("|cff9d4eddIncoming Direct Challenges|r")
+
+    ui.statsText = right:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    ui.statsText:SetPoint("TOPRIGHT", -12, -10)
+
+    ui.incEmpty = right:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ui.incEmpty:SetPoint("TOP", 0, -76)
+    ui.incEmpty:SetText("|cff555566No pending direct challenges.|r")
 
     for i = 1, CFG.MAX_INCOMING do
         local row = CreateFrame("Frame", nil, right)
@@ -1628,6 +1723,10 @@ function PvP:BuildLobby(parent)
     local openTitle = right:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     openTitle:SetPoint("TOPLEFT", 12, -148)
     openTitle:SetText("|cff9d4eddOpen Tables (Guild / Party / Raid)|r")
+
+    ui.openEmpty = right:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ui.openEmpty:SetPoint("TOP", 0, -220)
+    ui.openEmpty:SetText("|cff555566No open tables in Guild, Party, or Raid.|r")
 
     for i = 1, CFG.MAX_OPEN_TABLES do
         local row = CreateFrame("Frame", nil, right)

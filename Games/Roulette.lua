@@ -1407,7 +1407,7 @@ function Roulette:Build(parent)
 
     UI.PopoutCard = CreateFrame("Frame", nil, UI.PopoutOverlay)
     UI.PopoutCard:SetSize(400, 454)
-    UI.PopoutCard:SetPoint("CENTER", 0, 0)
+    UI.PopoutCard:SetPoint("CENTER", mainParent, "CENTER", 0, 0)
     UI.PopoutCard:EnableMouse(true)
     ns.StyleBox(UI.PopoutCard, COLORS.bgMain, COLORS.purpleBright)
 

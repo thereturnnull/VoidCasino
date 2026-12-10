@@ -1,63 +1,136 @@
 -- ============================================================================
 -- VoidCasino - Systems/Hub.lua
--- Main Window Shell, Solo/PvP Mode Switcher, Stage Mounting, Round Log & Guild Drawer
+-- Compact Hub Shell, Cascading Navigation, Wallet Popover, Collapsible Log & Guild Drawer
 -- ============================================================================
 
 local ADDON_NAME, ns = ...
 local COLORS = ns.COLORS
 
-local MainFrame, ClanDrawer, ClanHeaderSubText
-local LbTitleText, ClanWinsTitleText
-local BalanceText, LockoutText, ProfitText, HashText
-local GameStage
-local SoloSectionBtn, PvPSectionBtn
-local SoloTabsContainer, PvPTabsContainer
-local NavButtons = {}
-local PvPNavButtons = {}
-local DrawerTabButtons = {}
-local MountedFrames = {}
-local MountedPvPFrames = {}
-local AllBetRows = {}
-local LeaderboardRows = {}
-local ClanFeedRows = {}
+local CFG = {
+    WIDTH            = 820,
+    HEIGHT_COLLAPSED = 430,
+    HEIGHT_EXPANDED  = 568,
+    HEADER_H         = 42,
+    STAGE_H          = 340,
+    FOOTER_H         = 26,
+    LOG_H            = 132,
+    DRAWER_W         = 296,
+    TOP_N            = 5,
+}
 
-local TOP_N = 5
-local activeSection = "SOLO" -- "SOLO" or "PVP"
-local activeGameId = "CRASH"
-local activePvPView = "LOBBY"
-local activeDrawerTab = "OVERALL"
-local hubTickAccumulator = 0
+local DRAWER_LABELS = {
+    OVERALL   = "Hub Overview (Balance & Peak)",
+    CRASH     = "Crash",
+    BLACKJACK = "Blackjack",
+    ROULETTE  = "Roulette",
+    POKER     = "Video Poker",
+    HILO      = "Hi-Lo",
+    CRAPS     = "Craps",
+}
 
+local UI = {
+    mainFrame         = nil,
+    clanDrawer        = nil,
+    clanHeaderSubText = nil,
+    drawerDropdown    = nil,
+    lbTitleText       = nil,
+    clanWinsTitleText = nil,
+    playBtn           = nil,
+    playLabel         = nil,
+    pvpAlertBtn       = nil,
+    balBtn            = nil,
+    balText           = nil,
+    menuBtn           = nil,
+    walletPopover     = nil,
+    walletRows        = {},
+    walletRefillText  = nil,
+    gameStage         = nil,
+    footerBar         = nil,
+    logToggleBtn      = nil,
+    latestLogText     = nil,
+    hashText          = nil,
+    bottomPanel       = nil,
+    mountedFrames     = {},
+    mountedPvPFrames  = {},
+    allBetRows        = {},
+    leaderboardRows   = {},
+    clanFeedRows      = {},
+}
+
+local ST = {
+    activeSection    = "SOLO",
+    activeGameId     = "CRASH",
+    activePvPView    = "LOBBY",
+    activeDrawerTab  = "OVERALL",
+    roundLogExpanded = false,
+    tickAccum        = 0,
+    pendingPvPCount  = 0,
+}
+
+-- ============================================================================
+-- Helpers & Public State Queries
+-- ============================================================================
 function ns.SetHashText(text)
-    if HashText then
-        HashText:SetText(text or "")
+    if UI.hashText then
+        UI.hashText:SetText(text or "")
     end
 end
 
 function ns.IsHubShown()
-    return MainFrame and MainFrame:IsShown() and true or false
+    return UI.mainFrame and UI.mainFrame:IsShown() and true or false
 end
 
 function ns.CloseClanDrawer()
-    if ClanDrawer then
-        ClanDrawer:Hide()
+    if UI.clanDrawer then
+        UI.clanDrawer:Hide()
+    end
+end
+
+local function PinMainFrameTopLeft()
+    local f = UI.mainFrame
+    if not f then return end
+    local left = f:GetLeft()
+    local top = f:GetTop()
+    if left and top then
+        f:ClearAllPoints()
+        f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+    end
+end
+
+local function GetGameLabel(gameId)
+    for _, info in ipairs(ns.GameOrder) do
+        if info.id == gameId then return info.label end
+    end
+    return "Crash"
+end
+
+local function GetPvPViewLabel(viewId)
+    if viewId == "LOBBY" or not viewId then return "Lobby" end
+    for _, info in ipairs(ns.PvPOrder) do
+        if info.id == viewId then return info.label end
+    end
+    return "Lobby"
+end
+
+local function UpdatePlaySelectorText()
+    if not UI.playLabel then return end
+    if ST.activeSection == "SOLO" then
+        UI.playLabel:SetText("|cff9d4eddSolo|r |cff666677•|r |cffffffff" .. GetGameLabel(ST.activeGameId) .. "|r")
+    else
+        UI.playLabel:SetText("|cff9d4eddPvP|r |cff666677•|r |cffffffff" .. GetPvPViewLabel(ST.activePvPView) .. "|r")
     end
 end
 
 function ns.UpdatePvPBadge(count)
-    if not PvPSectionBtn then return end
     local n = tonumber(count) or 0
-    if n > 0 then
-        PvPSectionBtn.label:SetText(string.format("|cfff5c747PvP(%d)|r", n))
-        if activeSection ~= "PVP" then
-            ns.StyleBox(PvPSectionBtn, COLORS.goldDim, COLORS.gold)
-            PvPSectionBtn.customCol = COLORS.goldDim
+    ST.pendingPvPCount = n
+    if UI.pvpAlertBtn then
+        if n > 0 then
+            UI.pvpAlertBtn.label:SetText(string.format("|cfff5c747PvP (%d)|r", n))
+            UI.pvpAlertBtn:Show()
+        else
+            UI.pvpAlertBtn:Hide()
         end
-    else
-        PvPSectionBtn.label:SetText("PvP")
-        local isSelected = (activeSection == "PVP")
-        PvPSectionBtn.customCol = isSelected and COLORS.purpleBtn or COLORS.bgInput
-        ns.StyleBox(PvPSectionBtn, PvPSectionBtn.customCol, isSelected and COLORS.purpleBright or COLORS.border)
     end
     if ns.Minimap and ns.Minimap.SetPvPBadge then
         ns.Minimap:SetPvPBadge(n)
@@ -65,7 +138,141 @@ function ns.UpdatePvPBadge(count)
 end
 
 -- ============================================================================
--- Guild Leaderboard Drawer
+-- Round Log Collapse / Expand & Latest Footer Preview
+-- ============================================================================
+local function SetRoundLogExpanded(expanded)
+    ST.roundLogExpanded = expanded and true or false
+    if not UI.mainFrame then return end
+
+    PinMainFrameTopLeft()
+    if ST.roundLogExpanded then
+        if UI.bottomPanel then UI.bottomPanel:Show() end
+        if UI.logToggleBtn then
+            UI.logToggleBtn.label:SetText("|cffd8b4fev Round Log|r")
+            ns.StyleBox(UI.logToggleBtn, COLORS.purpleDim, COLORS.purpleBright)
+            UI.logToggleBtn.customCol = COLORS.purpleDim
+        end
+        UI.mainFrame:SetHeight(CFG.HEIGHT_EXPANDED)
+    else
+        if UI.bottomPanel then UI.bottomPanel:Hide() end
+        if UI.logToggleBtn then
+            UI.logToggleBtn.label:SetText("|cff888899> Round Log|r")
+            ns.StyleBox(UI.logToggleBtn, COLORS.bgInput, COLORS.border)
+            UI.logToggleBtn.customCol = COLORS.bgInput
+        end
+        UI.mainFrame:SetHeight(CFG.HEIGHT_COLLAPSED)
+    end
+end
+
+local function ToggleRoundLog()
+    SetRoundLogExpanded(not ST.roundLogExpanded)
+end
+
+local function FormatLatestPreview(entry)
+    if not entry then
+        return "|cff666677No rounds logged yet|r"
+    end
+    local myDisplay = ns.GetMyFormattedName()
+    if entry.isPvP then
+        local tag = "|cff9d4edd[" .. (entry.tag or "PvP") .. "]|r "
+        local targetStr
+        if entry.playerCount and entry.playerCount > 2 then
+            targetStr = string.format("You (%dP)", entry.playerCount)
+        else
+            targetStr = "You vs " .. ns.FormatPlayerName(entry.opponent or "Opponent")
+        end
+        if entry.isDraw then
+            return string.format("%s|cffffffff%s|r  |cfff5c747DRAW|r", tag, targetStr)
+        elseif entry.won then
+            return string.format("%s|cffffffff%s|r  |cff42d98f+%.2f|r", tag, targetStr, entry.profit or entry.bet or 0)
+        else
+            return string.format("%s|cffffffff%s|r  |cffe63946-%.2f|r", tag, targetStr, entry.bet or 0)
+        end
+    else
+        local dispName = entry.isSelf and myDisplay or ns.FormatPlayerName(entry.player or myDisplay)
+        local isMe = entry.isSelf or (dispName == myDisplay)
+        local who = isMe and "You" or dispName
+        local tag = "|cff9d4edd[" .. (entry.tag or ns.GetGameTag(entry.game)) .. "]|r "
+        if entry.won then
+            return string.format("%s|cffffffff%s|r |cff888899%.2fx|r  |cff42d98f+%.2f|r", tag, who, entry.mult or 0, entry.profit or 0)
+        else
+            return string.format("%s|cffffffff%s|r |cff888899@%.2fx|r  |cffe63946-%.2f|r", tag, who, entry.mult or 0, entry.bet or 0)
+        end
+    end
+end
+
+-- ============================================================================
+-- Header Balance Pill & Wallet Popover
+-- ============================================================================
+local function GetRefillRemaining()
+    local db = ns.db
+    if not db then return nil end
+    if db.emptyTimestamp and db.emptyTimestamp > 0 and db.credits < 0.01 and not ns.HasActiveWager() then
+        return math.max(0, ns.REFILL_COOLDOWN - (GetServerTime() - db.emptyTimestamp))
+    end
+    return nil
+end
+
+local function UpdateBalanceAndLockout()
+    local db = ns.db
+    if not db or not UI.balBtn or not UI.balText then return end
+    local rem = GetRefillRemaining()
+    if rem ~= nil then
+        UI.balText:SetText("|cffe63946Refill " .. ns.FormatClock(rem) .. "|r")
+        ns.StyleBox(UI.balBtn, COLORS.crashRedDim, COLORS.crashRed)
+        UI.balBtn.isLockout = true
+    else
+        UI.balText:SetText("|cffb57edcC|r |cffffffff" .. ns.FormatCredits(db.credits) .. "|r")
+        ns.StyleBox(UI.balBtn, COLORS.bgInput, COLORS.purpleBright)
+        UI.balBtn.isLockout = false
+    end
+
+    if UI.walletPopover and UI.walletPopover:IsShown() and UI.walletRefillText then
+        if rem ~= nil then
+            UI.walletRefillText:SetText("|cffe63946Bankroll Empty — Refill in " .. ns.FormatClock(rem) .. "|r")
+        else
+            UI.walletRefillText:SetText("|cff888899Auto-Refill: 1,000 C after 1h at 0.00|r")
+        end
+    end
+end
+
+local function RefreshWalletPopover()
+    local db = ns.db
+    if not db or not UI.walletPopover then return end
+
+    local p = db.netProfit or 0
+    local plStr = (p >= 0)
+        and string.format("|cff42d98f+%.2f C|r", p)
+        or string.format("|cffe63946%.2f C|r", p)
+
+    local peak = db.peakBalance or db.credits or ns.STARTING_CREDITS
+    local pvp = db.pvpStats or { wins = 0, losses = 0, draws = 0, netProfit = 0 }
+    local pvpNet = pvp.netProfit or 0
+    local pvpStr = string.format("|cffffffff%dW-%dL-%dD|r  (%s%.2f|r)",
+        pvp.wins or 0, pvp.losses or 0, pvp.draws or 0,
+        (pvpNet >= 0) and "|cff42d98f+" or "|cffe63946", pvpNet)
+
+    if UI.walletRows[1] then
+        UI.walletRows[1].val:SetText("|cffb57edcC|r |cffffffff" .. ns.FormatCredits(db.credits) .. "|r")
+    end
+    if UI.walletRows[2] then
+        UI.walletRows[2].val:SetText(plStr)
+    end
+    if UI.walletRows[3] then
+        UI.walletRows[3].val:SetText(string.format("|cffffffff%dW|r / |cff888899%dL|r", db.wins or 0, db.losses or 0))
+    end
+    if UI.walletRows[4] then
+        UI.walletRows[4].val:SetText("|cffd8b4fe" .. ns.FormatCredits(peak) .. " C|r")
+    end
+    if UI.walletRows[5] then
+        UI.walletRows[5].val:SetText(pvpStr)
+    end
+
+    UpdateBalanceAndLockout()
+end
+
+-- ============================================================================
+-- Guild Leaderboard Drawer (296 x 430, Dropdown Filtered)
 -- ============================================================================
 local function GetDrawerTabInfo(tabId)
     for _, tab in ipairs(ns.LeaderboardTabs) do
@@ -75,39 +282,48 @@ local function GetDrawerTabInfo(tabId)
 end
 
 local function SelectDrawerTab(tabId)
-    activeDrawerTab = tabId
-    for id, btn in pairs(DrawerTabButtons) do
-        local isSelected = (id == tabId)
-        btn.isPrimary = isSelected
-        btn.customCol = isSelected and COLORS.purpleBtn or COLORS.bgInput
-        ns.StyleBox(btn, btn.customCol, isSelected and COLORS.purpleBright or COLORS.border)
+    ST.activeDrawerTab = tabId
+    if UI.drawerDropdown and UI.drawerDropdown:GetValue() ~= tabId then
+        UI.drawerDropdown:SetValue(tabId, true)
     end
     ns.RefreshClanDrawer()
 end
 
+local function ToggleClanDrawer()
+    if not UI.clanDrawer then return end
+    if UI.clanDrawer:IsShown() then
+        UI.clanDrawer:Hide()
+    else
+        ns.VerifyAndSyncGuildState()
+        UI.clanDrawer:Show()
+        ns.RequestGuildLeaderboardSync()
+        SelectDrawerTab(ST.activeDrawerTab)
+    end
+end
+
 function ns.RefreshClanDrawer()
-    if not ClanDrawer or not ClanDrawer:IsShown() or not ns.db then return end
+    if not UI.clanDrawer or not UI.clanDrawer:IsShown() or not ns.db then return end
     local db = ns.db
     local inValidGuild = ns.VerifyAndSyncGuildState and ns.VerifyAndSyncGuildState()
     local records = ns.GetActiveClanRecords and ns.GetActiveClanRecords() or {}
     local feed = ns.GetActiveClanFeed and ns.GetActiveClanFeed() or {}
-    local tabInfo = GetDrawerTabInfo(activeDrawerTab)
+    local tabInfo = GetDrawerTabInfo(ST.activeDrawerTab)
 
-    LbTitleText:SetText(tabInfo.title)
-    ClanWinsTitleText:SetText(tabInfo.feedTitle)
+    UI.lbTitleText:SetText(tabInfo.title)
+    UI.clanWinsTitleText:SetText(tabInfo.feedTitle)
 
     if not inValidGuild then
-        ClanHeaderSubText:SetText("|cffe63946No Guild Detected|r")
-        for i = 1, TOP_N do LeaderboardRows[i]:Hide() end
-        for i = 1, TOP_N do ClanFeedRows[i]:Hide() end
+        UI.clanHeaderSubText:SetText("|cffe63946No Guild Detected|r")
+        for i = 1, CFG.TOP_N do UI.leaderboardRows[i]:Hide() end
+        for i = 1, CFG.TOP_N do UI.clanFeedRows[i]:Hide() end
         return
     end
 
     local activeGuild = (ns.GetActiveGuildName and ns.GetActiveGuildName()) or db.guildName or "Guild"
-    ClanHeaderSubText:SetText("|cff9d4edd<" .. activeGuild .. ">|r")
+    UI.clanHeaderSubText:SetText("|cff9d4edd<" .. activeGuild .. ">|r")
     local myDisplay = ns.GetMyFormattedName()
 
-    if activeDrawerTab == "OVERALL" then
+    if ST.activeDrawerTab == "OVERALL" then
         local liveBoard = records.LIVE or {}
         local liveSorted = {}
         for playerName, rec in pairs(liveBoard) do
@@ -123,8 +339,8 @@ function ns.RefreshClanDrawer()
             return a.val > b.val
         end)
 
-        for i = 1, TOP_N do
-            local row = LeaderboardRows[i]
+        for i = 1, CFG.TOP_N do
+            local row = UI.leaderboardRows[i]
             local item = liveSorted[i]
             if item then
                 row:Show()
@@ -151,8 +367,8 @@ function ns.RefreshClanDrawer()
             return a.val > b.val
         end)
 
-        for i = 1, TOP_N do
-            local row = ClanFeedRows[i]
+        for i = 1, CFG.TOP_N do
+            local row = UI.clanFeedRows[i]
             local item = peakSorted[i]
             if item then
                 row:Show()
@@ -164,7 +380,7 @@ function ns.RefreshClanDrawer()
             end
         end
     else
-        local board = records[activeDrawerTab] or {}
+        local board = records[ST.activeDrawerTab] or {}
         local sorted = {}
         for playerName, rec in pairs(board) do
             if type(rec) == "table" and ((rec.mult or 0) > 0 or (rec.payout or 0) > 0) then
@@ -175,7 +391,7 @@ function ns.RefreshClanDrawer()
                 })
             end
         end
-        local isMultRanked = (activeDrawerTab == "CRASH" or activeDrawerTab == "HILO")
+        local isMultRanked = (ST.activeDrawerTab == "CRASH" or ST.activeDrawerTab == "HILO")
         table.sort(sorted, function(a, b)
             if a.mult == b.mult and a.payout == b.payout then
                 return a.name < b.name
@@ -189,8 +405,8 @@ function ns.RefreshClanDrawer()
             end
         end)
 
-        for i = 1, TOP_N do
-            local row = LeaderboardRows[i]
+        for i = 1, CFG.TOP_N do
+            local row = UI.leaderboardRows[i]
             local item = sorted[i]
             if item then
                 row:Show()
@@ -209,14 +425,14 @@ function ns.RefreshClanDrawer()
         local filteredWins = {}
         for _, win in ipairs(feed) do
             local winGameId = ns.NormalizeGameId(win.game)
-            if winGameId == activeDrawerTab then
+            if winGameId == ST.activeDrawerTab then
                 table.insert(filteredWins, win)
-                if #filteredWins >= TOP_N then break end
+                if #filteredWins >= CFG.TOP_N then break end
             end
         end
 
-        for i = 1, TOP_N do
-            local row = ClanFeedRows[i]
+        for i = 1, CFG.TOP_N do
+            local row = UI.clanFeedRows[i]
             local win = filteredWins[i]
             if win then
                 row:Show()
@@ -232,42 +448,132 @@ function ns.RefreshClanDrawer()
 end
 
 -- ============================================================================
--- Hub Header, Lockout & Shared Round Log Refresh
+-- Header Cascading Menus
 -- ============================================================================
-local function UpdateLockoutText()
-    local db = ns.db
-    if not LockoutText or not db then return end
-    if db.emptyTimestamp and db.emptyTimestamp > 0 and db.credits < 0.01 and not ns.HasActiveWager() then
-        local rem = ns.REFILL_COOLDOWN - (GetServerTime() - db.emptyTimestamp)
-        LockoutText:SetText("|cffe63946Refill in " .. ns.FormatClock(rem) .. "|r")
+local function BuildPlayMenuItems()
+    local pending = ST.pendingPvPCount or 0
+    if ns.PvP and ns.PvP.GetIncomingCount then
+        pending = ns.PvP:GetIncomingCount()
+    end
+
+    local soloSub = { { type = "header", label = "SOLO GAMES" } }
+    for _, info in ipairs(ns.GameOrder) do
+        local gid = info.id
+        table.insert(soloSub, {
+            label     = info.label,
+            rightText = "|cff888899" .. info.tag .. "|r",
+            selected  = function() return ST.activeSection == "SOLO" and ST.activeGameId == gid end,
+            onClick   = function() ns.SelectGame(gid) end,
+        })
+    end
+
+    local pvpSub = {
+        { type = "header", label = "PVP ARENA" },
+        {
+            label     = "PvP Lobby",
+            rightText = (pending > 0) and ("|cfff5c747" .. pending .. " Invite|r") or "|cff888899Tables|r",
+            selected  = function() return ST.activeSection == "PVP" and ST.activePvPView == "LOBBY" end,
+            onClick   = function() ns.SelectPvPView("LOBBY") end,
+        },
+        { type = "separator" },
+    }
+    for _, info in ipairs(ns.PvPOrder) do
+        local pid = info.id
+        table.insert(pvpSub, {
+            label     = info.label,
+            rightText = info.isPlaceholder and "|cff888899Soon|r" or ("|cff888899" .. info.tag .. "|r"),
+            selected  = function() return ST.activeSection == "PVP" and ST.activePvPView == pid end,
+            onClick   = function() ns.SelectPvPView(pid) end,
+        })
+    end
+
+    return {
+        { type = "header", label = "SELECT MODE" },
+        {
+            id          = "SOLO",
+            label       = "Solo Games",
+            selected    = function() return ST.activeSection == "SOLO" end,
+            subMinWidth = 176,
+            submenu     = soloSub,
+        },
+        {
+            id          = "PVP",
+            label       = "PvP Arena",
+            selected    = function() return ST.activeSection == "PVP" end,
+            rightText   = (pending > 0) and ("|cfff5c747" .. pending .. "|r") or nil,
+            subMinWidth = 186,
+            submenu     = pvpSub,
+        },
+    }
+end
+
+local function BuildUtilityMenuItems()
+    return {
+        { type = "header", label = "CASINO MENU" },
+        {
+            label = "Guild Leaderboard",
+            checked = function()
+                return UI.clanDrawer and UI.clanDrawer:IsShown() and true or false
+            end,
+            onClick = ToggleClanDrawer,
+        },
+        {
+            label = "Round Log",
+            checked = function()
+                return ST.roundLogExpanded
+            end,
+            onClick = ToggleRoundLog,
+        },
+        { type = "separator" },
+        {
+            id          = "PREFERENCES",
+            label       = "Preferences",
+            subMinWidth = 200,
+            submenu     = function()
+                return (ns.Settings and ns.Settings.BuildMenuItems and ns.Settings:BuildMenuItems()) or {}
+            end,
+        },
+    }
+end
+
+local function OpenUtilityMenu(autoSubmenuId)
+    if not UI.menuBtn or not ns.Menus then return end
+    if autoSubmenuId then
+        ns.Menus.Open(UI.menuBtn, BuildUtilityMenuItems, {
+            minWidth        = 176,
+            align           = "RIGHT",
+            autoOpenSubmenu = autoSubmenuId,
+        })
     else
-        LockoutText:SetText("|cff888899Refill: 1h @ 0.00|r")
+        ns.Menus.Toggle(UI.menuBtn, BuildUtilityMenuItems, {
+            minWidth = 176,
+            align    = "RIGHT",
+        })
     end
 end
 
+-- ============================================================================
+-- Hub Refresh (Header, Wallet Popover, Round Log, Active Stage)
+-- ============================================================================
 function ns.RefreshHub()
-    if not MainFrame or not ns.db then return end
+    if not UI.mainFrame or not ns.db then return end
     local db = ns.db
     ns.CheckBankrollRefill()
 
-    BalanceText:SetText("|cffb57edcC|r " .. ns.FormatCredits(db.credits))
+    UpdateBalanceAndLockout()
+    UpdatePlaySelectorText()
 
-    local p = db.netProfit or 0
-    local peak = db.peakBalance or db.credits or ns.STARTING_CREDITS
-    local peakStr = string.format("|cffd8b4fe%.2f|r", peak)
-
-    if p >= 0 then
-        ProfitText:SetText(string.format("P/L: |cff9d4edd+%.2f|r (W:%d/L:%d)  |  Peak: %s", p, db.wins or 0, db.losses or 0, peakStr))
-    else
-        ProfitText:SetText(string.format("P/L: |cffe63946%.2f|r (W:%d/L:%d)  |  Peak: %s", p, db.wins or 0, db.losses or 0, peakStr))
+    if UI.walletPopover and UI.walletPopover:IsShown() then
+        RefreshWalletPopover()
     end
 
-    UpdateLockoutText()
+    if UI.latestLogText then
+        UI.latestLogText:SetText(FormatLatestPreview(db.betLog[1]))
+    end
 
-    -- Shared Bottom Round Log (Always "First L.")
     local myDisplay = ns.GetMyFormattedName()
-    for i = 1, 5 do
-        local row = AllBetRows[i]
+    for i = 1, CFG.TOP_N do
+        local row = UI.allBetRows[i]
         local entry = db.betLog[i]
         if entry then
             row:Show()
@@ -310,8 +616,8 @@ function ns.RefreshHub()
         end
     end
 
-    if activeSection == "SOLO" then
-        local curMod = activeGameId and ns.Games[activeGameId]
+    if ST.activeSection == "SOLO" then
+        local curMod = ST.activeGameId and ns.Games[ST.activeGameId]
         if curMod and curMod.Refresh then
             curMod:Refresh()
         end
@@ -321,44 +627,23 @@ function ns.RefreshHub()
         end
     end
 
-    if ClanDrawer and ClanDrawer:IsShown() then
+    if UI.clanDrawer and UI.clanDrawer:IsShown() then
         ns.RefreshClanDrawer()
-    end
-    if ns.Settings and ns.Settings:IsShown() then
-        ns.Settings:Refresh()
     end
 end
 
 -- ============================================================================
 -- Section & Game/PvP View Navigation
 -- ============================================================================
-local function UpdateSectionButtons()
-    local isSolo = (activeSection == "SOLO")
-    SoloSectionBtn.isPrimary = isSolo
-    SoloSectionBtn.customCol = isSolo and COLORS.purpleBtn or COLORS.bgInput
-    ns.StyleBox(SoloSectionBtn, SoloSectionBtn.customCol, isSolo and COLORS.purpleBright or COLORS.border)
-
-    PvPSectionBtn.isPrimary = not isSolo
-    PvPSectionBtn.customCol = (not isSolo) and COLORS.purpleBtn or COLORS.bgInput
-    ns.StyleBox(PvPSectionBtn, PvPSectionBtn.customCol, (not isSolo) and COLORS.purpleBright or COLORS.border)
-
-    if SoloTabsContainer then SoloTabsContainer:SetShown(isSolo) end
-    if PvPTabsContainer then PvPTabsContainer:SetShown(not isSolo) end
-
-    if ns.PvP and ns.PvP.GetIncomingCount then
-        ns.UpdatePvPBadge(ns.PvP:GetIncomingCount())
-    end
-end
-
 local function HideAllStageViews()
-    for id, f in pairs(MountedFrames) do
+    for id, f in pairs(UI.mountedFrames) do
         local mod = ns.Games[id]
         if f:IsShown() and mod and mod.OnHide then
             mod:OnHide()
         end
         f:Hide()
     end
-    for id, f in pairs(MountedPvPFrames) do
+    for id, f in pairs(UI.mountedPvPFrames) do
         if f:IsShown() and id ~= "LOBBY" then
             local mod = ns.PvPModes and ns.PvPModes[id]
             if mod and mod.OnHide then mod:OnHide() end
@@ -369,15 +654,15 @@ end
 
 function ns.SelectSection(section)
     section = (section == "PVP") and "PVP" or "SOLO"
-    if activeSection == section then return end
+    if ST.activeSection == section then return end
 
-    if activeSection == "SOLO" then
-        local oldMod = activeGameId and ns.Games[activeGameId]
+    if ST.activeSection == "SOLO" then
+        local oldMod = ST.activeGameId and ns.Games[ST.activeGameId]
         if oldMod and oldMod.IsBusy and oldMod:IsBusy() then
             DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino]|r Finish or cancel your active bet before switching to PvP.")
             return
         end
-    elseif activeSection == "PVP" then
+    elseif ST.activeSection == "PVP" then
         if ns.PvP and ns.PvP.IsBusy and ns.PvP:IsBusy() then
             DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino]|r Finish, cancel, or forfeit your active PvP match before switching to Solo games.")
             return
@@ -385,39 +670,38 @@ function ns.SelectSection(section)
     end
 
     HideAllStageViews()
-    activeSection = section
-    UpdateSectionButtons()
+    ST.activeSection = section
+    UpdatePlaySelectorText()
 
     if section == "SOLO" then
-        local targetId = activeGameId or (ns.GameOrder[1] and ns.GameOrder[1].id) or "CRASH"
-        activeGameId = nil
+        local targetId = ST.activeGameId or (ns.GameOrder[1] and ns.GameOrder[1].id) or "CRASH"
+        ST.activeGameId = nil
         ns.SelectGame(targetId)
     else
-        local targetView = activePvPView or "LOBBY"
-        activePvPView = nil
+        local targetView = ST.activePvPView or "LOBBY"
+        ST.activePvPView = nil
         ns.SelectPvPView(targetView)
     end
 end
 
 function ns.SelectGame(gameId)
-    if activeSection ~= "SOLO" then
-        local prevSection = activeSection
-        if prevSection == "PVP" and ns.PvP and ns.PvP.IsBusy and ns.PvP:IsBusy() then
+    if ST.activeSection ~= "SOLO" then
+        if ST.activeSection == "PVP" and ns.PvP and ns.PvP.IsBusy and ns.PvP:IsBusy() then
             DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino]|r Finish, cancel, or forfeit your active PvP match before switching games.")
             return
         end
         HideAllStageViews()
-        activeSection = "SOLO"
-        UpdateSectionButtons()
-        activeGameId = nil
+        ST.activeSection = "SOLO"
+        ST.activeGameId = nil
     end
 
-    if activeGameId == gameId and MountedFrames[gameId] and MountedFrames[gameId]:IsShown() then
+    if ST.activeGameId == gameId and UI.mountedFrames[gameId] and UI.mountedFrames[gameId]:IsShown() then
+        UpdatePlaySelectorText()
         return
     end
 
-    if activeGameId then
-        local oldMod = ns.Games[activeGameId]
+    if ST.activeGameId then
+        local oldMod = ns.Games[ST.activeGameId]
         if oldMod and oldMod.IsBusy and oldMod:IsBusy() then
             DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino]|r Finish or cancel your active bet before switching games.")
             return
@@ -425,22 +709,16 @@ function ns.SelectGame(gameId)
         if oldMod and oldMod.OnHide then
             oldMod:OnHide()
         end
-        if MountedFrames[activeGameId] then
-            MountedFrames[activeGameId]:Hide()
+        if UI.mountedFrames[ST.activeGameId] then
+            UI.mountedFrames[ST.activeGameId]:Hide()
         end
     end
 
-    activeGameId = gameId
+    ST.activeGameId = gameId
+    UpdatePlaySelectorText()
 
-    for id, btn in pairs(NavButtons) do
-        local isSelected = (id == gameId)
-        btn.isPrimary = isSelected
-        btn.customCol = isSelected and COLORS.purpleBtn or COLORS.bgInput
-        ns.StyleBox(btn, btn.customCol, isSelected and COLORS.purpleBright or COLORS.border)
-    end
-
-    if MountedFrames[gameId] then
-        MountedFrames[gameId]:Show()
+    if UI.mountedFrames[gameId] then
+        UI.mountedFrames[gameId]:Show()
     end
 
     local newMod = ns.Games[gameId]
@@ -455,19 +733,17 @@ end
 
 function ns.SelectPvPView(viewId)
     viewId = viewId or "LOBBY"
-    if activeSection ~= "PVP" then
-        local oldMod = activeGameId and ns.Games[activeGameId]
+    if ST.activeSection ~= "PVP" then
+        local oldMod = ST.activeGameId and ns.Games[ST.activeGameId]
         if oldMod and oldMod.IsBusy and oldMod:IsBusy() then
             DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino]|r Finish or cancel your active bet before switching to PvP.")
             return
         end
         HideAllStageViews()
-        activeSection = "PVP"
-        UpdateSectionButtons()
-        activePvPView = nil
+        ST.activeSection = "PVP"
+        ST.activePvPView = nil
     end
 
-    -- Prevent leaving an active match or staging room for a different PvP mode tab (allow Lobby inspection or active mode)
     if ns.PvP and (ns.PvP:IsBusy() or (ns.PvP.IsInMPRoom and ns.PvP:IsInMPRoom())) then
         local activeMatch = ns.PvP:GetActiveMatch()
         if activeMatch and viewId ~= "LOBBY" and viewId ~= activeMatch.modeId then
@@ -476,30 +752,25 @@ function ns.SelectPvPView(viewId)
         end
     end
 
-    if activePvPView == viewId and MountedPvPFrames[viewId] and MountedPvPFrames[viewId]:IsShown() then
+    if ST.activePvPView == viewId and UI.mountedPvPFrames[viewId] and UI.mountedPvPFrames[viewId]:IsShown() then
+        UpdatePlaySelectorText()
         if ns.PvP and ns.PvP.RefreshUI then ns.PvP:RefreshUI() end
         return
     end
 
-    if activePvPView and activePvPView ~= "LOBBY" then
-        local oldPvP = ns.PvPModes and ns.PvPModes[activePvPView]
+    if ST.activePvPView and ST.activePvPView ~= "LOBBY" then
+        local oldPvP = ns.PvPModes and ns.PvPModes[ST.activePvPView]
         if oldPvP and oldPvP.OnHide then oldPvP:OnHide() end
     end
-    if activePvPView and MountedPvPFrames[activePvPView] then
-        MountedPvPFrames[activePvPView]:Hide()
+    if ST.activePvPView and UI.mountedPvPFrames[ST.activePvPView] then
+        UI.mountedPvPFrames[ST.activePvPView]:Hide()
     end
 
-    activePvPView = viewId
+    ST.activePvPView = viewId
+    UpdatePlaySelectorText()
 
-    for id, btn in pairs(PvPNavButtons) do
-        local isSelected = (id == viewId)
-        btn.isPrimary = isSelected
-        btn.customCol = isSelected and COLORS.purpleBtn or COLORS.bgInput
-        ns.StyleBox(btn, btn.customCol, isSelected and COLORS.purpleBright or COLORS.border)
-    end
-
-    if MountedPvPFrames[viewId] then
-        MountedPvPFrames[viewId]:Show()
+    if UI.mountedPvPFrames[viewId] then
+        UI.mountedPvPFrames[viewId]:Show()
     end
 
     if viewId == "LOBBY" then
@@ -517,12 +788,12 @@ function ns.SelectPvPView(viewId)
 end
 
 function ns.OpenHubToPvP(viewId)
-    if not MainFrame then return end
+    if not UI.mainFrame then return end
     ns.CheckBankrollRefill()
     if ns.VerifyAndSyncGuildState() then
         ns.RequestGuildLeaderboardSync()
     end
-    MainFrame:Show()
+    UI.mainFrame:Show()
     ns.SelectPvPView(viewId or "LOBBY")
     ns.RefreshHub()
 end
@@ -530,166 +801,366 @@ end
 -- ============================================================================
 -- Hub Builder
 -- ============================================================================
+local function BuildWalletPopover(parentMainFrame)
+    local pop = CreateFrame("Frame", "VoidCasinoWalletPopover", UIParent)
+    pop:SetSize(244, 176)
+    pop:EnableMouse(true)
+    pop:Hide()
+    ns.StyleBox(pop, COLORS.bgMenu, COLORS.purpleBright)
+
+    local hdr = pop:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hdr:SetPoint("TOPLEFT", 12, -10)
+    hdr:SetText("|cff9d4eddWALLET & SESSION STATS|r")
+
+    local labels = {
+        "Current Balance",
+        "Net Session P/L",
+        "Solo Record",
+        "All-Time Peak",
+        "PvP Record",
+    }
+
+    for i, text in ipairs(labels) do
+        local y = -32 - (i - 1) * 22
+        local lbl = pop:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        lbl:SetPoint("TOPLEFT", 12, y)
+        lbl:SetTextColor(unpack(COLORS.textMuted))
+        lbl:SetText(text)
+
+        local val = pop:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        val:SetPoint("TOPRIGHT", -12, y)
+        val:SetJustifyH("RIGHT")
+
+        UI.walletRows[i] = { lbl = lbl, val = val }
+    end
+
+    local sep = pop:CreateTexture(nil, "ARTWORK")
+    sep:SetHeight(1)
+    sep:SetPoint("BOTTOMLEFT", 10, 32)
+    sep:SetPoint("BOTTOMRIGHT", -10, 32)
+    sep:SetColorTexture(unpack(COLORS.divider))
+
+    UI.walletRefillText = pop:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    UI.walletRefillText:SetPoint("BOTTOMLEFT", 12, 11)
+    UI.walletRefillText:SetPoint("BOTTOMRIGHT", -12, 11)
+    UI.walletRefillText:SetJustifyH("LEFT")
+
+    UI.walletPopover = pop
+end
+
+local function BuildClanDrawer(parentMainFrame)
+    local drawer = CreateFrame("Frame", "VoidCasinoClanDrawer", parentMainFrame)
+    drawer:SetSize(CFG.DRAWER_W, CFG.HEIGHT_COLLAPSED)
+    drawer:SetPoint("TOPLEFT", parentMainFrame, "TOPRIGHT", 6, 0)
+    ns.StyleBox(drawer, COLORS.bgMain, COLORS.border)
+    drawer:Hide()
+    UI.clanDrawer = drawer
+
+    local header = CreateFrame("Frame", nil, drawer)
+    header:SetPoint("TOPLEFT", 1, -1)
+    header:SetPoint("TOPRIGHT", -1, -1)
+    header:SetHeight(CFG.HEADER_H)
+    ns.StyleBox(header, COLORS.bgPanel, COLORS.border)
+
+    local dTitle = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    dTitle:SetPoint("TOPLEFT", 12, -8)
+    dTitle:SetText("|cffffffffGUILD|r |cff9d4eddLEADERBOARD|r")
+
+    UI.clanHeaderSubText = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    UI.clanHeaderSubText:SetPoint("BOTTOMLEFT", 12, 6)
+    UI.clanHeaderSubText:SetText("|cff888899Syncing...|r")
+
+    local syncBtn = ns.CreateCustomButton(header, 46, 22, "Sync", false)
+    syncBtn.label:SetFontObject("GameFontHighlightSmall")
+    syncBtn:SetPoint("RIGHT", -36, 0)
+    syncBtn:SetScript("OnClick", function()
+        if ns.RequestGuildLeaderboardSync then
+            ns.RequestGuildLeaderboardSync(true)
+        end
+        ns.RefreshClanDrawer()
+    end)
+
+    local closeBtn = ns.CreateCustomButton(header, 22, 22, "X", false)
+    closeBtn:SetPoint("RIGHT", -8, 0)
+    closeBtn:SetScript("OnClick", function() drawer:Hide() end)
+
+    local dd = ns.CreateDropdown(drawer, CFG.DRAWER_W - 20, 24, {
+        onChange = function(val)
+            SelectDrawerTab(val)
+        end,
+    })
+    dd:SetPoint("TOPLEFT", 10, -48)
+    local ddOpts = {}
+    for _, tab in ipairs(ns.LeaderboardTabs) do
+        table.insert(ddOpts, {
+            value = tab.id,
+            label = DRAWER_LABELS[tab.id] or tab.short or tab.id,
+        })
+    end
+    dd:SetOptions(ddOpts)
+    dd:SetValue("OVERALL", true)
+    UI.drawerDropdown = dd
+
+    local lbPanel = CreateFrame("Frame", nil, drawer)
+    lbPanel:SetPoint("TOPLEFT", 10, -78)
+    lbPanel:SetPoint("TOPRIGHT", -10, -78)
+    lbPanel:SetHeight(166)
+    ns.StyleBox(lbPanel, COLORS.bgPanel, COLORS.border)
+
+    UI.lbTitleText = lbPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    UI.lbTitleText:SetPoint("TOPLEFT", 10, -8)
+    UI.lbTitleText:SetText("Top 5 — Current Balance")
+    UI.lbTitleText:SetTextColor(unpack(COLORS.textMuted))
+
+    for i = 1, CFG.TOP_N do
+        local row = CreateFrame("Frame", nil, lbPanel)
+        row:SetPoint("TOPLEFT", 8, -28 - (i - 1) * 26)
+        row:SetPoint("TOPRIGHT", -8, -28 - (i - 1) * 26)
+        row:SetHeight(24)
+        ns.StyleBox(row, COLORS.bgInput, COLORS.border)
+
+        row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.left:SetPoint("LEFT", 8, 0)
+
+        row.right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.right:SetPoint("RIGHT", -8, 0)
+
+        row:Hide()
+        UI.leaderboardRows[i] = row
+    end
+
+    local feedPanel = CreateFrame("Frame", nil, drawer)
+    feedPanel:SetPoint("TOPLEFT", lbPanel, "BOTTOMLEFT", 0, -8)
+    feedPanel:SetPoint("BOTTOMRIGHT", -10, 10)
+    ns.StyleBox(feedPanel, COLORS.bgPanel, COLORS.border)
+
+    UI.clanWinsTitleText = feedPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    UI.clanWinsTitleText:SetPoint("TOPLEFT", 10, -8)
+    UI.clanWinsTitleText:SetText("Top 5 — All-Time Peak Credits")
+    UI.clanWinsTitleText:SetTextColor(unpack(COLORS.textMuted))
+
+    for i = 1, CFG.TOP_N do
+        local row = CreateFrame("Frame", nil, feedPanel)
+        row:SetPoint("TOPLEFT", 8, -28 - (i - 1) * 26)
+        row:SetPoint("TOPRIGHT", -8, -28 - (i - 1) * 26)
+        row:SetHeight(24)
+        ns.StyleBox(row, COLORS.purpleDim, nil)
+
+        row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.left:SetPoint("LEFT", 8, 0)
+
+        row.right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.right:SetPoint("RIGHT", -8, 0)
+
+        row:Hide()
+        UI.clanFeedRows[i] = row
+    end
+end
+
 function ns.BuildHub()
-    MainFrame = CreateFrame("Frame", "VoidCasinoMainFrame", UIParent)
-    MainFrame:SetSize(820, 600)
-    MainFrame:SetPoint("CENTER")
-    MainFrame:SetMovable(true)
-    MainFrame:SetClampedToScreen(true)
-    MainFrame:EnableMouse(true)
-    MainFrame:RegisterForDrag("LeftButton")
-    MainFrame:SetScript("OnDragStart", MainFrame.StartMoving)
-    MainFrame:SetScript("OnDragStop", MainFrame.StopMovingOrSizing)
-    ns.StyleBox(MainFrame, COLORS.bgMain, COLORS.border)
-    MainFrame:Hide()
+    local mainFrame = CreateFrame("Frame", "VoidCasinoMainFrame", UIParent)
+    mainFrame:SetSize(CFG.WIDTH, CFG.HEIGHT_COLLAPSED)
+    mainFrame:SetPoint("CENTER")
+    mainFrame:SetMovable(true)
+    mainFrame:SetClampedToScreen(true)
+    mainFrame:EnableMouse(true)
+    mainFrame:RegisterForDrag("LeftButton")
+    mainFrame:SetScript("OnDragStart", function(self)
+        if ns.Menus then ns.Menus.CloseAll() end
+        self:StartMoving()
+    end)
+    mainFrame:SetScript("OnDragStop", mainFrame.StopMovingOrSizing)
+    mainFrame:SetScript("OnHide", function()
+        if ns.Menus then ns.Menus.CloseAll() end
+    end)
+    ns.StyleBox(mainFrame, COLORS.bgMain, COLORS.border)
+    mainFrame:Hide()
+    UI.mainFrame = mainFrame
 
-    -- 1. Top Header Bar
-    local Header = CreateFrame("Frame", nil, MainFrame)
-    Header:SetPoint("TOPLEFT", 1, -1)
-    Header:SetPoint("TOPRIGHT", -1, -1)
-    Header:SetHeight(42)
-    ns.StyleBox(Header, COLORS.bgPanel, COLORS.border)
+    -- 1. Streamlined 4-Element Top Header (42px)
+    local header = CreateFrame("Frame", nil, mainFrame)
+    header:SetPoint("TOPLEFT", 1, -1)
+    header:SetPoint("TOPRIGHT", -1, -1)
+    header:SetHeight(CFG.HEADER_H)
+    ns.StyleBox(header, COLORS.bgPanel, COLORS.border)
 
-    local Title = Header:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    Title:SetPoint("LEFT", 16, 0)
-    Title:SetText("|cffffffffVOID|r|cff9d4eddCASINO|r")
+    local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("LEFT", 14, 0)
+    title:SetText("|cffffffffVOID|r|cff9d4eddCASINO|r")
 
-    ProfitText = Header:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    ProfitText:SetPoint("LEFT", Title, "RIGHT", 14, 0)
+    local playBtn = CreateFrame("Button", nil, header)
+    playBtn:SetSize(186, 26)
+    playBtn:SetPoint("LEFT", title, "RIGHT", 14, 0)
+    ns.StyleBox(playBtn, COLORS.bgInput, COLORS.purpleBright)
 
-    local CloseBtn = ns.CreateCustomButton(Header, 26, 24, "X", false)
-    CloseBtn:SetPoint("RIGHT", -10, 0)
-    CloseBtn:SetScript("OnClick", function() MainFrame:Hide() end)
+    local playArrow = playBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    playArrow:SetPoint("RIGHT", -8, 0)
+    playArrow:SetText("|cff9d4eddv|r")
 
-    local SettingsBtn = ns.CreateCustomButton(Header, 58, 24, "Settings", false)
-    SettingsBtn.label:SetFontObject("GameFontHighlightSmall")
-    SettingsBtn:SetPoint("RIGHT", CloseBtn, "LEFT", -6, 0)
+    UI.playLabel = playBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    UI.playLabel:SetPoint("LEFT", 10, 0)
+    UI.playLabel:SetPoint("RIGHT", playArrow, "LEFT", -6, 0)
+    UI.playLabel:SetJustifyH("LEFT")
+    UI.playLabel:SetWordWrap(false)
 
-    local ClanBtn = ns.CreateCustomButton(Header, 50, 24, "Guild", true)
-    ClanBtn.label:SetFontObject("GameFontHighlightSmall")
-    ClanBtn:SetPoint("RIGHT", SettingsBtn, "LEFT", -6, 0)
+    playBtn:SetScript("OnEnter", function(self)
+        ns.StyleBox(self, COLORS.bgHover, COLORS.purpleHover)
+    end)
+    playBtn:SetScript("OnLeave", function(self)
+        ns.StyleBox(self, COLORS.bgInput, COLORS.purpleBright)
+    end)
+    playBtn:SetScript("OnClick", function(self)
+        if ns.Menus then
+            ns.Menus.Toggle(self, BuildPlayMenuItems, {
+                minWidth = 196,
+                align    = "LEFT",
+            })
+        end
+    end)
+    UI.playBtn = playBtn
 
-    local BalBox = CreateFrame("Frame", nil, Header)
-    BalBox:SetSize(126, 26)
-    BalBox:SetPoint("RIGHT", ClanBtn, "LEFT", -8, 0)
-    ns.StyleBox(BalBox, COLORS.bgInput, COLORS.purpleBright)
+    local pvpAlertBtn = ns.CreateCustomButton(header, 72, 24, "PvP (0)", false)
+    pvpAlertBtn.label:SetFontObject("GameFontHighlightSmall")
+    pvpAlertBtn:SetPoint("LEFT", playBtn, "RIGHT", 8, 0)
+    pvpAlertBtn.customCol = COLORS.goldDim
+    ns.StyleBox(pvpAlertBtn, COLORS.goldDim, COLORS.gold)
+    pvpAlertBtn:SetScript("OnClick", function()
+        ns.SelectPvPView("LOBBY")
+    end)
+    pvpAlertBtn:Hide()
+    UI.pvpAlertBtn = pvpAlertBtn
 
-    BalanceText = BalBox:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    BalanceText:SetPoint("CENTER", 0, 0)
+    local closeBtn = ns.CreateCustomButton(header, 24, 24, "X", false)
+    closeBtn:SetPoint("RIGHT", -10, 0)
+    closeBtn:SetScript("OnClick", function() mainFrame:Hide() end)
 
-    LockoutText = Header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    LockoutText:SetPoint("RIGHT", BalBox, "LEFT", -8, 0)
+    local menuBtn = ns.CreateCustomButton(header, 68, 24, "Menu v", false)
+    menuBtn.label:SetFontObject("GameFontHighlightSmall")
+    menuBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
+    menuBtn:SetScript("OnClick", function()
+        OpenUtilityMenu(nil)
+    end)
+    UI.menuBtn = menuBtn
 
-    -- 2. Mode Switcher + Game Switcher Navigation Bar
-    local NavBar = CreateFrame("Frame", nil, MainFrame)
-    NavBar:SetPoint("TOPLEFT", 12, -50)
-    NavBar:SetPoint("TOPRIGHT", -12, -50)
-    NavBar:SetHeight(30)
+    local balBtn = CreateFrame("Button", nil, header)
+    balBtn:SetSize(144, 26)
+    balBtn:SetPoint("RIGHT", menuBtn, "LEFT", -8, 0)
+    ns.StyleBox(balBtn, COLORS.bgInput, COLORS.purpleBright)
 
-    SoloSectionBtn = ns.CreateCustomButton(NavBar, 55, 28, "Solo", true)
-    SoloSectionBtn.label:SetFontObject("GameFontHighlightSmall")
-    SoloSectionBtn:SetPoint("LEFT", 0, 0)
-    SoloSectionBtn:SetScript("OnClick", function() ns.SelectSection("SOLO") end)
+    local balArrow = balBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    balArrow:SetPoint("RIGHT", -8, 0)
+    balArrow:SetText("|cff9d4eddv|r")
 
-    PvPSectionBtn = ns.CreateCustomButton(NavBar, 55, 28, "PvP", false)
-    PvPSectionBtn.label:SetFontObject("GameFontHighlightSmall")
-    PvPSectionBtn:SetPoint("LEFT", SoloSectionBtn, "RIGHT", 4, 0)
-    PvPSectionBtn:SetScript("OnClick", function() ns.SelectSection("PVP") end)
+    UI.balText = balBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    UI.balText:SetPoint("LEFT", 10, 0)
+    UI.balText:SetPoint("RIGHT", balArrow, "LEFT", -4, 0)
+    UI.balText:SetJustifyH("CENTER")
+    UI.balText:SetWordWrap(false)
 
-    local tabsAreaW = 674 -- 796 - (55 + 4 + 55 + 8)
+    balBtn:SetScript("OnEnter", function(self)
+        local bg = self.isLockout and COLORS.crashRedDim or COLORS.bgHover
+        local brd = self.isLockout and COLORS.crashRed or COLORS.purpleHover
+        ns.StyleBox(self, bg, brd)
+    end)
+    balBtn:SetScript("OnLeave", function(self)
+        local bg = self.isLockout and COLORS.crashRedDim or COLORS.bgInput
+        local brd = self.isLockout and COLORS.crashRed or COLORS.purpleBright
+        ns.StyleBox(self, bg, brd)
+    end)
+    balBtn:SetScript("OnClick", function(self)
+        RefreshWalletPopover()
+        if ns.Menus and UI.walletPopover then
+            ns.Menus.TogglePopover(UI.walletPopover, self, { align = "RIGHT" })
+        end
+    end)
+    UI.balBtn = balBtn
 
-    SoloTabsContainer = CreateFrame("Frame", nil, NavBar)
-    SoloTabsContainer:SetPoint("LEFT", PvPSectionBtn, "RIGHT", 8, 0)
-    SoloTabsContainer:SetPoint("RIGHT", 0, 0)
-    SoloTabsContainer:SetHeight(30)
+    BuildWalletPopover(mainFrame)
 
-    local numGames = #ns.GameOrder
-    local sGap = 6
-    local sTabW = math.floor((tabsAreaW - (sGap * (numGames - 1))) / numGames)
-    for i, info in ipairs(ns.GameOrder) do
-        local btn = ns.CreateCustomButton(SoloTabsContainer, sTabW, 28, info.label, false)
-        btn:SetPoint("LEFT", (i - 1) * (sTabW + sGap), 0)
-        btn:SetScript("OnClick", function() ns.SelectGame(info.id) end)
-        NavButtons[info.id] = btn
-    end
-
-    PvPTabsContainer = CreateFrame("Frame", nil, NavBar)
-    PvPTabsContainer:SetPoint("LEFT", PvPSectionBtn, "RIGHT", 8, 0)
-    PvPTabsContainer:SetPoint("RIGHT", 0, 0)
-    PvPTabsContainer:SetHeight(30)
-    PvPTabsContainer:Hide()
-
-    local pvpItems = { { id = "LOBBY", label = "Lobby" } }
-    for _, info in ipairs(ns.PvPOrder) do
-        table.insert(pvpItems, { id = info.id, label = info.label })
-    end
-    local numPvP = #pvpItems
-    local pGap = 6
-    local pTabW = math.floor((tabsAreaW - (pGap * (numPvP - 1))) / numPvP)
-    for i, item in ipairs(pvpItems) do
-        local btn = ns.CreateCustomButton(PvPTabsContainer, pTabW, 28, item.label, false)
-        btn:SetPoint("LEFT", (i - 1) * (pTabW + pGap), 0)
-        btn:SetScript("OnClick", function() ns.SelectPvPView(item.id) end)
-        PvPNavButtons[item.id] = btn
-    end
-
-    -- 3. Center Game Stage Container (340px tall)
-    GameStage = CreateFrame("Frame", "VoidCasinoGameStage", MainFrame)
-    GameStage:SetPoint("TOPLEFT", 12, -88)
-    GameStage:SetPoint("TOPRIGHT", -12, -88)
-    GameStage:SetHeight(340)
+    -- 2. Center Game Stage Container (796 x 340)
+    local gameStage = CreateFrame("Frame", "VoidCasinoGameStage", mainFrame)
+    gameStage:SetPoint("TOPLEFT", 12, -50)
+    gameStage:SetPoint("TOPRIGHT", -12, -50)
+    gameStage:SetHeight(CFG.STAGE_H)
+    UI.gameStage = gameStage
 
     for _, info in ipairs(ns.GameOrder) do
         local mod = ns.Games[info.id]
         if mod and mod.Build then
-            local frame = mod:Build(GameStage)
+            local frame = mod:Build(gameStage)
             frame:Hide()
-            MountedFrames[info.id] = frame
+            UI.mountedFrames[info.id] = frame
         else
-            MountedFrames[info.id] = ns.CreatePlaceholderView(GameStage, info.label)
+            UI.mountedFrames[info.id] = ns.CreatePlaceholderView(gameStage, info.label)
         end
     end
 
     if ns.PvP and ns.PvP.BuildLobby then
-        local lobbyFrame = ns.PvP:BuildLobby(GameStage)
+        local lobbyFrame = ns.PvP:BuildLobby(gameStage)
         lobbyFrame:Hide()
-        MountedPvPFrames["LOBBY"] = lobbyFrame
+        UI.mountedPvPFrames["LOBBY"] = lobbyFrame
     else
-        MountedPvPFrames["LOBBY"] = ns.CreatePlaceholderView(GameStage, "PvP Lobby")
+        UI.mountedPvPFrames["LOBBY"] = ns.CreatePlaceholderView(gameStage, "PvP Lobby")
     end
 
     for _, info in ipairs(ns.PvPOrder) do
         local mod = ns.PvPModes and ns.PvPModes[info.id]
         if mod and mod.Build then
-            local frame = mod:Build(GameStage)
+            local frame = mod:Build(gameStage)
             frame:Hide()
-            MountedPvPFrames[info.id] = frame
+            UI.mountedPvPFrames[info.id] = frame
         else
-            MountedPvPFrames[info.id] = ns.CreatePlaceholderView(GameStage, info.label)
+            UI.mountedPvPFrames[info.id] = ns.CreatePlaceholderView(gameStage, info.label)
         end
     end
 
-    -- 4. Bottom Shared Round Log Panel
-    local BottomPanel = CreateFrame("Frame", nil, MainFrame)
-    BottomPanel:SetPoint("TOPLEFT", GameStage, "BOTTOMLEFT", 0, -10)
-    BottomPanel:SetPoint("BOTTOMRIGHT", -12, 12)
-    ns.StyleBox(BottomPanel, COLORS.bgPanel, COLORS.border)
+    -- 3. Slim Collapsible Footer Bar (26px)
+    local footerBar = CreateFrame("Frame", nil, mainFrame)
+    footerBar:SetPoint("TOPLEFT", gameStage, "BOTTOMLEFT", 0, -8)
+    footerBar:SetPoint("TOPRIGHT", gameStage, "BOTTOMRIGHT", 0, -8)
+    footerBar:SetHeight(CFG.FOOTER_H)
+    ns.StyleBox(footerBar, COLORS.bgPanel, COLORS.border)
+    UI.footerBar = footerBar
 
-    local FeedTitle = BottomPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    FeedTitle:SetPoint("TOPLEFT", 12, -8)
-    FeedTitle:SetText("Casino Round Log & Guild Live Feed")
-    FeedTitle:SetTextColor(unpack(COLORS.textMuted))
+    local logToggleBtn = ns.CreateCustomButton(footerBar, 94, 20, "> Round Log", false)
+    logToggleBtn.label:SetFontObject("GameFontHighlightSmall")
+    logToggleBtn:SetPoint("LEFT", 4, 0)
+    logToggleBtn:SetScript("OnClick", ToggleRoundLog)
+    UI.logToggleBtn = logToggleBtn
 
-    HashText = BottomPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    HashText:SetPoint("TOPRIGHT", -12, -8)
-    HashText:SetTextColor(0.45, 0.45, 0.55, 1)
-    HashText:SetText("Round SHA-Seed: Initializing...")
+    UI.latestLogText = footerBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    UI.latestLogText:SetPoint("LEFT", logToggleBtn, "RIGHT", 8, 0)
+    UI.latestLogText:SetWidth(340)
+    UI.latestLogText:SetJustifyH("LEFT")
+    UI.latestLogText:SetWordWrap(false)
 
-    for i = 1, 5 do
-        local row = CreateFrame("Frame", nil, BottomPanel)
-        row:SetPoint("TOPLEFT", 10, -26 - (i - 1) * 23)
-        row:SetPoint("TOPRIGHT", -10, -26 - (i - 1) * 23)
-        row:SetHeight(20)
+    UI.hashText = footerBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    UI.hashText:SetPoint("RIGHT", -10, 0)
+    UI.hashText:SetWidth(320)
+    UI.hashText:SetJustifyH("RIGHT")
+    UI.hashText:SetWordWrap(false)
+    UI.hashText:SetTextColor(0.45, 0.45, 0.55, 1)
+    UI.hashText:SetText("Round SHA-Seed: Initializing...")
+
+    -- 4. Expandable 5-Row Round Log Drawer (132px, collapsed by default)
+    local bottomPanel = CreateFrame("Frame", nil, mainFrame)
+    bottomPanel:SetPoint("TOPLEFT", footerBar, "BOTTOMLEFT", 0, -6)
+    bottomPanel:SetPoint("TOPRIGHT", footerBar, "BOTTOMRIGHT", 0, -6)
+    bottomPanel:SetHeight(CFG.LOG_H)
+    ns.StyleBox(bottomPanel, COLORS.bgPanel, COLORS.border)
+    bottomPanel:Hide()
+    UI.bottomPanel = bottomPanel
+
+    local feedTitle = bottomPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    feedTitle:SetPoint("TOPLEFT", 12, -7)
+    feedTitle:SetText("Recent Casino Rounds & Guild Live Feed")
+    feedTitle:SetTextColor(unpack(COLORS.textMuted))
+
+    for i = 1, CFG.TOP_N do
+        local row = CreateFrame("Frame", nil, bottomPanel)
+        row:SetPoint("TOPLEFT", 10, -24 - (i - 1) * 21)
+        row:SetPoint("TOPRIGHT", -10, -24 - (i - 1) * 21)
+        row:SetHeight(19)
         ns.StyleBox(row, COLORS.bgInput, nil)
 
         row.player = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -702,184 +1173,55 @@ function ns.BuildHub()
         row.outcome:SetPoint("RIGHT", -10, 0)
 
         row:Hide()
-        AllBetRows[i] = row
+        UI.allBetRows[i] = row
     end
 
-    -- 5. Pop-Out Guild Leaderboard & Per-Game Filter Side Drawer
-    ClanDrawer = CreateFrame("Frame", "VoidCasinoClanDrawer", MainFrame)
-    ClanDrawer:SetSize(300, 600)
-    ClanDrawer:SetPoint("TOPLEFT", MainFrame, "TOPRIGHT", 6, 0)
-    ns.StyleBox(ClanDrawer, COLORS.bgMain, COLORS.border)
-    ClanDrawer:Hide()
+    -- 5. Flush Guild Leaderboard Drawer (296 x 430)
+    BuildClanDrawer(mainFrame)
 
-    local DrawerHeader = CreateFrame("Frame", nil, ClanDrawer)
-    DrawerHeader:SetPoint("TOPLEFT", 1, -1)
-    DrawerHeader:SetPoint("TOPRIGHT", -1, -1)
-    DrawerHeader:SetHeight(42)
-    ns.StyleBox(DrawerHeader, COLORS.bgPanel, COLORS.border)
-
-    local DrawerTitle = DrawerHeader:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    DrawerTitle:SetPoint("TOPLEFT", 12, -8)
-    DrawerTitle:SetText("|cffffffffGUILD|r |cff9d4eddLEADERBOARD|r")
-
-    ClanHeaderSubText = DrawerHeader:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    ClanHeaderSubText:SetPoint("BOTTOMLEFT", 12, 6)
-    ClanHeaderSubText:SetText("|cff888899Syncing...|r")
-
-    local SyncBtn = ns.CreateCustomButton(DrawerHeader, 46, 22, "Sync", false)
-    SyncBtn:SetPoint("RIGHT", -36, 0)
-    SyncBtn:SetScript("OnClick", function()
-        if ns.RequestGuildLeaderboardSync then
-            ns.RequestGuildLeaderboardSync(true)
-        end
-        ns.RefreshClanDrawer()
-    end)
-
-    local DrawerClose = ns.CreateCustomButton(DrawerHeader, 22, 22, "X", false)
-    DrawerClose:SetPoint("RIGHT", -8, 0)
-    DrawerClose:SetScript("OnClick", function() ClanDrawer:Hide() end)
-
-    local DrawerTabBar = CreateFrame("Frame", nil, ClanDrawer)
-    DrawerTabBar:SetPoint("TOPLEFT", 10, -48)
-    DrawerTabBar:SetPoint("TOPRIGHT", -10, -48)
-    DrawerTabBar:SetHeight(24)
-
-    local dGap = 2
-    local dTabW = math.floor((280 - (dGap * (#ns.LeaderboardTabs - 1))) / #ns.LeaderboardTabs)
-    for i, tab in ipairs(ns.LeaderboardTabs) do
-        local btn = ns.CreateCustomButton(DrawerTabBar, dTabW, 22, tab.short, false)
-        btn.label:SetFontObject("GameFontHighlightSmall")
-        btn:SetPoint("LEFT", (i - 1) * (dTabW + dGap), 0)
-        btn:SetScript("OnClick", function()
-            SelectDrawerTab(tab.id)
-        end)
-        DrawerTabButtons[tab.id] = btn
-    end
-
-    local LbPanel = CreateFrame("Frame", nil, ClanDrawer)
-    LbPanel:SetPoint("TOPLEFT", 10, -78)
-    LbPanel:SetPoint("TOPRIGHT", -10, -78)
-    LbPanel:SetHeight(245)
-    ns.StyleBox(LbPanel, COLORS.bgPanel, COLORS.border)
-
-    LbTitleText = LbPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    LbTitleText:SetPoint("TOPLEFT", 10, -10)
-    LbTitleText:SetText("Top 5 — Current Balance")
-    LbTitleText:SetTextColor(unpack(COLORS.textMuted))
-
-    for i = 1, TOP_N do
-        local row = CreateFrame("Frame", nil, LbPanel)
-        row:SetPoint("TOPLEFT", 8, -32 - (i - 1) * 41)
-        row:SetPoint("TOPRIGHT", -8, -32 - (i - 1) * 41)
-        row:SetHeight(34)
-        ns.StyleBox(row, COLORS.bgInput, COLORS.border)
-
-        row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        row.left:SetPoint("LEFT", 8, 0)
-
-        row.right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        row.right:SetPoint("RIGHT", -8, 0)
-
-        row:Hide()
-        LeaderboardRows[i] = row
-    end
-
-    local FeedPanel = CreateFrame("Frame", nil, ClanDrawer)
-    FeedPanel:SetPoint("TOPLEFT", LbPanel, "BOTTOMLEFT", 0, -10)
-    FeedPanel:SetPoint("BOTTOMRIGHT", -10, 12)
-    ns.StyleBox(FeedPanel, COLORS.bgPanel, COLORS.border)
-
-    ClanWinsTitleText = FeedPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    ClanWinsTitleText:SetPoint("TOPLEFT", 10, -10)
-    ClanWinsTitleText:SetText("Top 5 — All-Time Peak Credits")
-    ClanWinsTitleText:SetTextColor(unpack(COLORS.textMuted))
-
-    for i = 1, TOP_N do
-        local row = CreateFrame("Frame", nil, FeedPanel)
-        row:SetPoint("TOPLEFT", 8, -32 - (i - 1) * 42)
-        row:SetPoint("TOPRIGHT", -8, -32 - (i - 1) * 42)
-        row:SetHeight(34)
-        ns.StyleBox(row, COLORS.purpleDim, nil)
-
-        row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        row.left:SetPoint("LEFT", 8, 0)
-
-        row.right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        row.right:SetPoint("RIGHT", -8, 0)
-
-        row:Hide()
-        ClanFeedRows[i] = row
-    end
-
-    -- 6. Build Settings Drawer (mutually exclusive with Guild Drawer)
-    if ns.Settings and ns.Settings.BuildDrawer then
-        ns.Settings:BuildDrawer(MainFrame)
-    end
-
-    ClanBtn:SetScript("OnClick", function()
-        if ClanDrawer:IsShown() then
-            ClanDrawer:Hide()
-        else
-            if ns.CloseSettingsDrawer then ns.CloseSettingsDrawer() end
-            ns.VerifyAndSyncGuildState()
-            ClanDrawer:Show()
-            ns.RequestGuildLeaderboardSync()
-            SelectDrawerTab(activeDrawerTab)
-        end
-    end)
-
-    SettingsBtn:SetScript("OnClick", function()
-        if ns.ToggleSettingsDrawer then
-            ns.ToggleSettingsDrawer()
-        end
-    end)
-
-    -- 1-second background ticker for bankroll refill countdown
-    MainFrame:SetScript("OnUpdate", function(self, elapsed)
-        hubTickAccumulator = hubTickAccumulator + elapsed
-        if hubTickAccumulator >= 1.0 then
-            hubTickAccumulator = 0
+    -- 6. 1-Second Bankroll Refill Ticker
+    mainFrame:SetScript("OnUpdate", function(self, elapsed)
+        ST.tickAccum = ST.tickAccum + elapsed
+        if ST.tickAccum >= 1.0 then
+            ST.tickAccum = 0
             if ns.CheckBankrollRefill() then
                 ns.RefreshHub()
             else
-                UpdateLockoutText()
+                UpdateBalanceAndLockout()
             end
         end
     end)
 
-    -- Default to Solo / Crash on main stage & Hub tab in Guild Drawer
-    SelectDrawerTab("OVERALL")
-    UpdateSectionButtons()
+    SetRoundLogExpanded(false)
+    UpdatePlaySelectorText()
     ns.SelectGame("CRASH")
 end
 
 function ns.ToggleHub()
-    if not MainFrame then return end
-    if MainFrame:IsShown() then
-        MainFrame:Hide()
+    if not UI.mainFrame then return end
+    if UI.mainFrame:IsShown() then
+        UI.mainFrame:Hide()
     else
         ns.CheckBankrollRefill()
         if ns.VerifyAndSyncGuildState() then
             ns.RequestGuildLeaderboardSync()
         end
         ns.RefreshHub()
-        MainFrame:Show()
+        UI.mainFrame:Show()
     end
 end
 
 function ns.OpenHubToSettings()
-    if not MainFrame then return end
-    if not MainFrame:IsShown() then
+    if not UI.mainFrame then return end
+    if not UI.mainFrame:IsShown() then
         ns.CheckBankrollRefill()
         if ns.VerifyAndSyncGuildState() then
             ns.RequestGuildLeaderboardSync()
         end
         ns.RefreshHub()
-        MainFrame:Show()
+        UI.mainFrame:Show()
     end
-    if ns.ToggleSettingsDrawer then
-        ns.ToggleSettingsDrawer()
-    end
+    OpenUtilityMenu("PREFERENCES")
 end
 
 -- Slash Commands: /vcasino or /voidcasino

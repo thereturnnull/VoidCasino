@@ -34,7 +34,7 @@ local function PopulateTooltip(anchorFrame, anchorPoint)
     if not GameTooltip then return end
     GameTooltip:SetOwner(anchorFrame or UIParent, anchorPoint or "ANCHOR_LEFT")
     GameTooltip:ClearLines()
-    GameTooltip:AddDoubleLine("|cff9d4eddVoid|r|cffffffffCasino|r", "|cff888899v" .. (ns.VERSION or "2.8.1") .. "|r")
+    GameTooltip:AddDoubleLine("|cff9d4eddVoid|r|cffffffffCasino|r", "|cff888899v" .. (ns.VERSION or "2.10.0") .. "|r")
 
     if ns.db then
         local credits = ns.FormatCredits and ns.FormatCredits(ns.db.credits) or string.format("%.2f", ns.db.credits or 0)

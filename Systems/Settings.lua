@@ -1,20 +1,12 @@
 -- ============================================================================
 -- VoidCasino - Systems/Settings.lua
--- Pop-Out Void Settings Drawer & Persistent User Preferences
+-- Persistent User Preferences & Nested Preferences Menu Definition
 -- ============================================================================
 
 local ADDON_NAME, ns = ...
-local COLORS = ns.COLORS
 
 local Settings = {}
 ns.Settings = Settings
-
-local ui = {
-    drawer        = nil,
-    notifyToggle  = nil,
-    notifyDesc    = nil,
-    minimapToggle = nil,
-}
 
 -- ============================================================================
 -- Persistent Preference Accessors
@@ -48,160 +40,91 @@ function Settings.IsMinimapButtonShown()
 end
 
 -- ============================================================================
--- Drawer Visibility Controls
+-- Nested Menu Definition (Used by Hub Menu -> Preferences >)
+-- ============================================================================
+function Settings:BuildMenuItems()
+    return {
+        { type = "header", label = "PREFERENCES" },
+        {
+            label = "PvP Popup Toasts",
+            keepOpen = true,
+            checked = function()
+                return Settings.GetPvPNotifyMode() == "TOAST"
+            end,
+            rightText = function()
+                return (Settings.GetPvPNotifyMode() == "TOAST") and "|cffd8b4feToast|r" or "|cfff5c747Chat|r"
+            end,
+            onClick = function()
+                local nxt = (Settings.GetPvPNotifyMode() == "TOAST") and "CHAT" or "TOAST"
+                Settings.Set("pvpChallengeNotify", nxt)
+                if ns.PvP and ns.PvP.RefreshUI then
+                    ns.PvP:RefreshUI()
+                end
+            end,
+        },
+        {
+            label = "Show Minimap Button",
+            keepOpen = true,
+            checked = function()
+                return Settings.IsMinimapButtonShown()
+            end,
+            onClick = function()
+                Settings.Set("showMinimapButton", not Settings.IsMinimapButtonShown())
+                if ns.Minimap and ns.Minimap.Refresh then
+                    ns.Minimap:Refresh()
+                end
+            end,
+        },
+        { type = "separator" },
+        {
+            label = "Sync Guild Data",
+            onClick = function()
+                if ns.RequestGuildLeaderboardSync then
+                    ns.RequestGuildLeaderboardSync(true)
+                end
+                if ns.RefreshClanDrawer then
+                    ns.RefreshClanDrawer()
+                end
+            end,
+        },
+        { type = "separator" },
+        {
+            label = "|cff666677VoidCasino v" .. (ns.VERSION or "2.10.0") .. "|r",
+            disabled = true,
+        },
+    }
+end
+
+-- ============================================================================
+-- Backward-Compatible Shims (No Separate Side Drawer)
 -- ============================================================================
 function Settings:IsShown()
-    return ui.drawer and ui.drawer:IsShown() and true or false
+    return false
 end
 
 function Settings:Open()
-    if not ui.drawer then return end
-    if ns.CloseClanDrawer then ns.CloseClanDrawer() end
-    self:Refresh()
-    ui.drawer:Show()
+    if ns.OpenHubToSettings then
+        ns.OpenHubToSettings()
+    end
 end
 
 function Settings:Close()
-    if ui.drawer then
-        ui.drawer:Hide()
+    if ns.Menus and ns.Menus.CloseAll then
+        ns.Menus.CloseAll()
     end
 end
 
 function Settings:Toggle()
-    if self:IsShown() then
-        self:Close()
-    else
-        self:Open()
-    end
+    self:Open()
+end
+
+function Settings:Refresh()
+end
+
+function Settings:BuildDrawer()
+    return nil
 end
 
 function ns.OpenSettingsDrawer() Settings:Open() end
 function ns.CloseSettingsDrawer() Settings:Close() end
 function ns.ToggleSettingsDrawer() Settings:Toggle() end
-
--- ============================================================================
--- Drawer UI Builder & Refresh
--- ============================================================================
-function Settings:Refresh()
-    local mode = Settings.GetPvPNotifyMode()
-    local isToast = (mode == "TOAST")
-    if ui.notifyToggle then
-        ui.notifyToggle:SetState(isToast)
-    end
-    if ui.notifyDesc then
-        if isToast then
-            ui.notifyDesc:SetText("|cffd8b4feActive: Popup Toast|r\n|cff888899Shows a floating Accept/Decline popup with countdown when challenged.|r")
-        else
-            ui.notifyDesc:SetText("|cfff5c747Active: Chat Message Only|r\n|cff888899Prints a chat alert and lights up the PvP badge without a popup.|r")
-        end
-    end
-    if ui.minimapToggle then
-        ui.minimapToggle:SetState(Settings.IsMinimapButtonShown())
-    end
-end
-
-function Settings:BuildDrawer(parentMainFrame)
-    if ui.drawer or not parentMainFrame then return ui.drawer end
-
-    local drawer = CreateFrame("Frame", "VoidCasinoSettingsDrawer", parentMainFrame)
-    drawer:SetSize(276, 600)
-    drawer:SetPoint("TOPLEFT", parentMainFrame, "TOPRIGHT", 6, 0)
-    ns.StyleBox(drawer, COLORS.bgMain, COLORS.border)
-    drawer:Hide()
-    ui.drawer = drawer
-
-    -- Header
-    local header = CreateFrame("Frame", nil, drawer)
-    header:SetPoint("TOPLEFT", 1, -1)
-    header:SetPoint("TOPRIGHT", -1, -1)
-    header:SetHeight(42)
-    ns.StyleBox(header, COLORS.bgPanel, COLORS.border)
-
-    local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("TOPLEFT", 12, -8)
-    title:SetText("|cffffffffVOID|r |cff9d4eddSETTINGS|r")
-
-    local sub = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    sub:SetPoint("BOTTOMLEFT", 12, 6)
-    sub:SetText("|cff888899Preferences & Addon Options|r")
-
-    local closeBtn = ns.CreateCustomButton(header, 22, 22, "X", false)
-    closeBtn:SetPoint("RIGHT", -8, 0)
-    closeBtn:SetScript("OnClick", function() Settings:Close() end)
-
-    -- Panel 1: PvP Challenge Alerts
-    local pvpPanel = CreateFrame("Frame", nil, drawer)
-    pvpPanel:SetPoint("TOPLEFT", 10, -52)
-    pvpPanel:SetPoint("TOPRIGHT", -10, -52)
-    pvpPanel:SetHeight(118)
-    ns.StyleBox(pvpPanel, COLORS.bgPanel, COLORS.border)
-
-    local pvpTitle = pvpPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    pvpTitle:SetPoint("TOPLEFT", 12, -10)
-    pvpTitle:SetText("|cff9d4eddPvP Challenge Notifications|r")
-
-    local toggleRow, sw = ns.CreateToggleSwitch(pvpPanel, "Popup Toast Alerts", function(isOn)
-        Settings.Set("pvpChallengeNotify", isOn and "TOAST" or "CHAT")
-        Settings:Refresh()
-        if ns.PvP and ns.PvP.RefreshUI then
-            ns.PvP:RefreshUI()
-        end
-    end)
-    toggleRow:SetPoint("TOPLEFT", 12, -32)
-    toggleRow:SetPoint("TOPRIGHT", -12, -32)
-    if toggleRow.label then
-        toggleRow.label:SetTextColor(unpack(COLORS.textLight))
-    end
-    ui.notifyToggle = sw
-
-    local desc = pvpPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", 12, -66)
-    desc:SetPoint("TOPRIGHT", -12, -66)
-    desc:SetJustifyH("LEFT")
-    desc:SetJustifyV("TOP")
-    ui.notifyDesc = desc
-
-    -- Panel 2: Interface & Minimap
-    local minimapPanel = CreateFrame("Frame", nil, drawer)
-    minimapPanel:SetPoint("TOPLEFT", pvpPanel, "BOTTOMLEFT", 0, -10)
-    minimapPanel:SetPoint("TOPRIGHT", pvpPanel, "BOTTOMRIGHT", 0, -10)
-    minimapPanel:SetHeight(74)
-    ns.StyleBox(minimapPanel, COLORS.bgPanel, COLORS.border)
-
-    local mapTitle = minimapPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    mapTitle:SetPoint("TOPLEFT", 12, -10)
-    mapTitle:SetText("|cff9d4eddInterface & Minimap|r")
-
-    local mapRow, mapSw = ns.CreateToggleSwitch(minimapPanel, "Show Minimap Button", function(isOn)
-        Settings.Set("showMinimapButton", isOn)
-        Settings:Refresh()
-        if ns.Minimap and ns.Minimap.Refresh then
-            ns.Minimap:Refresh()
-        end
-    end)
-    mapRow:SetPoint("TOPLEFT", 12, -34)
-    mapRow:SetPoint("TOPRIGHT", -12, -34)
-    if mapRow.label then
-        mapRow.label:SetTextColor(unpack(COLORS.textLight))
-    end
-    ui.minimapToggle = mapSw
-
-    -- Lower Panel: Reserved for Future Settings
-    local futurePanel = CreateFrame("Frame", nil, drawer)
-    futurePanel:SetPoint("TOPLEFT", minimapPanel, "BOTTOMLEFT", 0, -10)
-    futurePanel:SetPoint("BOTTOMRIGHT", -10, 12)
-    ns.StyleBox(futurePanel, COLORS.bgPanel, COLORS.border)
-
-    local futureText = futurePanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    futureText:SetPoint("CENTER", 0, 10)
-    futureText:SetWidth(210)
-    futureText:SetJustifyH("CENTER")
-    futureText:SetText("|cff555566Additional addon preferences will appear here in future updates.|r")
-
-    local verText = futurePanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    verText:SetPoint("BOTTOM", 0, 12)
-    verText:SetText("|cff888899VoidCasino v" .. (ns.VERSION or "2.8.1") .. "|r")
-
-    self:Refresh()
-    return drawer
-end
