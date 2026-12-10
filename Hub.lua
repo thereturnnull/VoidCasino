@@ -49,7 +49,9 @@ end
 function ns.RefreshClanDrawer()
     if not ClanDrawer or not ClanDrawer:IsShown() or not ns.db then return end
     local db = ns.db
-    local inValidGuild = ns.VerifyAndSyncGuildState()
+    local inValidGuild = ns.VerifyAndSyncGuildState and ns.VerifyAndSyncGuildState()
+    local records = ns.GetActiveClanRecords and ns.GetActiveClanRecords() or {}
+    local feed = ns.GetActiveClanFeed and ns.GetActiveClanFeed() or {}
     local tabInfo = GetDrawerTabInfo(activeDrawerTab)
 
     LbTitleText:SetText(tabInfo.title)
@@ -62,12 +64,13 @@ function ns.RefreshClanDrawer()
         return
     end
 
-    ClanHeaderSubText:SetText("|cff9d4edd<" .. (db.guildName or "Guild") .. ">|r")
+    local activeGuild = (ns.GetActiveGuildName and ns.GetActiveGuildName()) or db.guildName or "Guild"
+    ClanHeaderSubText:SetText("|cff9d4edd<" .. activeGuild .. ">|r")
     local myDisplay = ns.GetMyFormattedName()
 
     if activeDrawerTab == "OVERALL" then
         -- Section A: Top 5 Real-Time Current Balance
-        local liveBoard = db.clanRecords and db.clanRecords.LIVE or {}
+        local liveBoard = records.LIVE or {}
         local liveSorted = {}
         for playerName, rec in pairs(liveBoard) do
             if type(rec) == "table" and rec.val ~= nil then
@@ -96,7 +99,7 @@ function ns.RefreshClanDrawer()
         end
 
         -- Section B: Top 5 All-Time Peak Credits
-        local peakBoard = db.clanRecords and db.clanRecords.PEAK or {}
+        local peakBoard = records.PEAK or {}
         local peakSorted = {}
         for playerName, rec in pairs(peakBoard) do
             if type(rec) == "table" and (rec.val or 0) > 0 then
@@ -125,7 +128,7 @@ function ns.RefreshClanDrawer()
         end
     else
         -- Section A: Per-Game Top 5 Leaderboard
-        local board = db.clanRecords and db.clanRecords[activeDrawerTab] or {}
+        local board = records[activeDrawerTab] or {}
         local sorted = {}
         for playerName, rec in pairs(board) do
             if type(rec) == "table" and ((rec.mult or 0) > 0 or (rec.payout or 0) > 0) then
@@ -169,7 +172,7 @@ function ns.RefreshClanDrawer()
 
         -- Section B: Recent Guild Wins for the Selected Game
         local filteredWins = {}
-        for _, win in ipairs(db.clanFeed) do
+        for _, win in ipairs(feed) do
             local winGameId = ns.NormalizeGameId(win.game)
             if winGameId == activeDrawerTab then
                 table.insert(filteredWins, win)
@@ -457,7 +460,9 @@ function ns.BuildHub()
     local SyncBtn = ns.CreateCustomButton(DrawerHeader, 46, 22, "Sync", false)
     SyncBtn:SetPoint("RIGHT", -36, 0)
     SyncBtn:SetScript("OnClick", function()
-        ns.RequestGuildLeaderboardSync()
+        if ns.RequestGuildLeaderboardSync then
+            ns.RequestGuildLeaderboardSync(true)
+        end
         ns.RefreshClanDrawer()
     end)
 

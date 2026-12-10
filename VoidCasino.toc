@@ -2,10 +2,12 @@
 ## Title: |cff9d4eddVoid|rCasino
 ## Notes: Modular casino hub with unified bankroll, 1-hour refill lockout, and guild leaderboards.
 ## Author: thereturnnull
-## Version: 2.5.2
+## Version: 2.6.0
+## SavedVariables: VoidCasinoAccountDB
 ## SavedVariablesPerCharacter: VoidCasinoDB
 
 Core.lua
+Leaderboard.lua
 Cards.lua
 Hub.lua
 Games\Crash.lua
