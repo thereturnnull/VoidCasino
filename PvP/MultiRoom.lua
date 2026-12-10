@@ -31,6 +31,37 @@ local function CleanField(raw)
     return string.gsub(s, "[~]", "")
 end
 
+local function GetModeLabel(modeId)
+    local mod = modeId and PvP.GetModeInfo and PvP.GetModeInfo(modeId)
+    return (mod and mod.label) or "PvP"
+end
+
+local function SanitizeModeParam(modeId, rawVal)
+    local mod = modeId and PvP.GetModeInfo and PvP.GetModeInfo(modeId)
+    if mod and mod.supportsMineCount then
+        return PvP.SanitizeMineCount(rawVal)
+    end
+    return PvP.SanitizeStartCap(rawVal)
+end
+
+local function GetRoomWireParam(room)
+    local mod = room and PvP.GetModeInfo and PvP.GetModeInfo(room.modeId)
+    if mod and mod.supportsMineCount then
+        return room.mineCount or 4
+    end
+    return room.startCap or 10000
+end
+
+local function FormatRoomParamText(modeId, startCap, mineCount)
+    local mod = modeId and PvP.GetModeInfo and PvP.GetModeInfo(modeId)
+    if mod and mod.supportsMineCount then
+        return string.format("%d Mines", PvP.SanitizeMineCount(mineCount))
+    elseif mod and mod.supportsStartCap then
+        return string.format("Cap %s", PvP.FormatCapShort(startCap))
+    end
+    return "Standard"
+end
+
 local function CreateSharedRNGMulti(seedsList, roomId)
     local sorted = {}
     for _, s in ipairs(seedsList) do
@@ -92,7 +123,7 @@ local function BroadcastMPOpen(room)
     local wagerCents = math.floor((room.wager or 0) * 100 + 0.5)
     local hostDisp = CleanField(room.hostDisplay)
     local pkt = string.format("PVP:MP_OPEN:%s:%s:%d:%d:%d:%d:%s",
-        room.roomId, room.modeId, wagerCents, room.startCap or 10000,
+        room.roomId, room.modeId, wagerCents, GetRoomWireParam(room),
         #room.players, room.maxPlayers or CFG.MAX_PLAYERS, hostDisp)
     Net.SendImmediate(room.channel, pkt)
     room.lastOpenSent = GetTime()
@@ -107,7 +138,7 @@ local function BroadcastMPState(room)
     end
     local chatFlag = room.chatAnnounce and 1 or 0
     local pkt = string.format("PVP:MP_STATE:%s:%d:%d:%s",
-        room.roomId, room.startCap or 10000, chatFlag, table.concat(entries, "|"))
+        room.roomId, GetRoomWireParam(room), chatFlag, table.concat(entries, "|"))
     Net.Enqueue(room.channel, pkt, nil, "MP_STATE_" .. room.roomId)
     BroadcastMPOpen(room)
 end
@@ -146,14 +177,14 @@ local function NotifyMPOpenRoom(open)
     local mod = PvP.GetModeInfo(open.modeId)
     local modeLabel = mod and mod.label or open.modeId
     local wagerStr = PvP.FormatWagerText(open.wager)
-    local capStr = PvP.FormatCapShort(open.startCap)
+    local paramStr = FormatRoomParamText(open.modeId, open.startCap, open.mineCount)
 
     if open.channel == "GUILD" then
         -- Guild open tables stay quiet in the Lobby + one chat notice (no popup toast)
         open.dismissed = true
         DEFAULT_CHAT_FRAME:AddMessage(string.format(
-            "|cff9d4edd[VoidCasino PvP]|r |cffffffff%s|r opened a Guild |cffd8b4fe%s|r table (%s, Cap %s) — open |cffffffff/vcasino|r -> |cff9d4eddPvP|r to join.",
-            open.hostDisplay, modeLabel, wagerStr, capStr
+            "|cff9d4edd[VoidCasino PvP]|r |cffffffff%s|r opened a Guild |cffd8b4fe%s|r table (%s, %s) — open |cffffffff/vcasino|r -> |cff9d4eddPvP|r to join.",
+            open.hostDisplay, modeLabel, wagerStr, paramStr
         ))
         return
     end
@@ -166,14 +197,14 @@ local function NotifyMPOpenRoom(open)
         if PvP.RefreshToast then PvP.RefreshToast() end
         if not (ns.IsHubShown and ns.IsHubShown()) then
             DEFAULT_CHAT_FRAME:AddMessage(string.format(
-                "|cff9d4edd[VoidCasino PvP]|r |cffffffff%s|r opened a %s |cffd8b4fe%s|r table (%s, Cap %s).",
-                open.hostDisplay, open.channel, modeLabel, wagerStr, capStr
+                "|cff9d4edd[VoidCasino PvP]|r |cffffffff%s|r opened a %s |cffd8b4fe%s|r table (%s, %s).",
+                open.hostDisplay, open.channel, modeLabel, wagerStr, paramStr
             ))
         end
     else
         DEFAULT_CHAT_FRAME:AddMessage(string.format(
-            "|cff9d4edd[VoidCasino PvP]|r |cffffffff%s|r opened a %s |cffd8b4fe%s|r table (%s, Cap %s) — open |cffffffff/vcasino|r -> |cff9d4eddPvP|r to join.",
-            open.hostDisplay, open.channel, modeLabel, wagerStr, capStr
+            "|cff9d4edd[VoidCasino PvP]|r |cffffffff%s|r opened a %s |cffd8b4fe%s|r table (%s, %s) — open |cffffffff/vcasino|r -> |cff9d4eddPvP|r to join.",
+            open.hostDisplay, open.channel, modeLabel, wagerStr, paramStr
         ))
     end
 end
@@ -250,7 +281,7 @@ end
 -- ============================================================================
 -- Staging Room Creation, Joining & Configuration
 -- ============================================================================
-function PvP:HostMPRoom(channel, modeId, rawWager, rawStartCap)
+function PvP:HostMPRoom(channel, modeId, rawWager, rawParam)
     if self:IsBusy() or self:IsInMPRoom() then
         DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Finish or leave your current match/room first.")
         return
@@ -276,7 +307,8 @@ function PvP:HostMPRoom(channel, modeId, rawWager, rawStartCap)
     local roomId = PvP.NextUniqueId("R")
     local myKey = PvP.CanonicalKey(UnitName("player") or "Player")
     local myDisp = ns.GetMyFormattedName()
-    local startCap = PvP.SanitizeStartCap(rawStartCap)
+    local startCap = mod.supportsMineCount and 10000 or PvP.SanitizeStartCap(rawParam)
+    local mineCount = mod.supportsMineCount and PvP.SanitizeMineCount(rawParam) or 4
 
     local room = {
         roomId        = roomId,
@@ -287,6 +319,7 @@ function PvP:HostMPRoom(channel, modeId, rawWager, rawStartCap)
         channel       = channel,
         wager         = wager,
         startCap      = startCap,
+        mineCount     = mineCount,
         maxPlayers    = CFG.MAX_PLAYERS,
         chatAnnounce  = false,
         hostKey       = myKey,
@@ -351,6 +384,7 @@ function PvP:JoinMPRoom(roomId)
         channel     = open.channel,
         wager       = open.wager,
         startCap    = open.startCap,
+        mineCount   = open.mineCount,
         hostKey     = open.hostKey,
         hostDisplay = open.hostDisplay,
         expiresAt   = GetTime() + CFG.JOIN_TIMEOUT,
@@ -363,11 +397,16 @@ function PvP:JoinMPRoom(roomId)
     self:RefreshUI()
 end
 
-function PvP:UpdateMPRoomConfig(rawStartCap, chatAnnounce)
+function PvP:UpdateMPRoomConfig(rawParam, chatAnnounce)
     local room = mpState.room
     if not room or not room.isHost or room.phase ~= "STAGING" then return end
-    if rawStartCap ~= nil then
-        room.startCap = PvP.SanitizeStartCap(rawStartCap)
+    if rawParam ~= nil then
+        local mod = PvP.GetModeInfo(room.modeId)
+        if mod and mod.supportsMineCount then
+            room.mineCount = PvP.SanitizeMineCount(rawParam)
+        else
+            room.startCap = PvP.SanitizeStartCap(rawParam)
+        end
     end
     if chatAnnounce ~= nil then
         room.chatAnnounce = chatAnnounce and true or false
@@ -387,16 +426,17 @@ function PvP:LeaveMPRoom()
     if not room then return end
 
     if room.phase == "STAGING" then
+        local modeLabel = GetModeLabel(room.modeId)
         if room.isHost then
             if Net.CanSend(room.channel) then
                 Net.SendImmediate(room.channel, "PVP:MP_CLOSE:" .. room.roomId)
             end
-            DEFAULT_CHAT_FRAME:AddMessage("|cff888899[VoidCasino PvP]|r Closed Death Roll staging room.")
+            DEFAULT_CHAT_FRAME:AddMessage("|cff888899[VoidCasino PvP]|r Closed " .. modeLabel .. " staging room.")
         else
             if Net.CanSend(room.channel) then
                 Net.SendImmediate(room.channel, "PVP:MP_LEAVE:" .. room.roomId)
             end
-            DEFAULT_CHAT_FRAME:AddMessage("|cff888899[VoidCasino PvP]|r Left Death Roll staging room.")
+            DEFAULT_CHAT_FRAME:AddMessage("|cff888899[VoidCasino PvP]|r Left " .. modeLabel .. " staging room.")
         end
         mpState.room = nil
         if ns.RefreshHub then ns.RefreshHub() end
@@ -552,7 +592,7 @@ function PvP:StartMPRoom()
     end
 
     local chatFlag = room.chatAnnounce and 1 or 0
-    local pkt = string.format("PVP:MP_START:%s:%d:%d:%s", room.roomId, room.startCap, chatFlag, table.concat(keys, ","))
+    local pkt = string.format("PVP:MP_START:%s:%d:%d:%s", room.roomId, GetRoomWireParam(room), chatFlag, table.concat(keys, ","))
     Net.SendImmediate(room.channel, pkt)
     self:RefreshUI()
 end
@@ -649,6 +689,59 @@ function PvP:ConcludeMPMatch(winnerKey, reasonText)
     self:RefreshUI()
 end
 
+function PvP:ConcludeMPMatchSplit(winnerKeys, reasonText)
+    local room = mpState.room
+    if not room or type(winnerKeys) ~= "table" or #winnerKeys == 0 then return end
+    mpState.room = nil
+    PvP.ClearEscrowRecord()
+
+    local winSet = {}
+    local winNames = {}
+    for _, k in ipairs(winnerKeys) do
+        winSet[k] = true
+        local p = room.playerByKey[k]
+        table.insert(winNames, (p and p.display) or ns.FormatPlayerName(k))
+    end
+    local splitNames = table.concat(winNames, ", ")
+
+    local totalP = math.max(2, #room.players)
+    local wager = room.wager or 0
+    local totalPot = math.floor(wager * totalP * 100 + 0.5) / 100
+    local share = math.floor((totalPot / #winnerKeys) * 100 + 1e-6) / 100
+    local iSplit = winSet[room.myKey] and true or false
+
+    if iSplit and not room.settled then
+        if share > 0 then
+            ns.AddCredits(share)
+            ns.RecordPvPOutcome(room.modeId, room.modeTag, nil, false, true, wager, room.verifiedHash or room.roomId, share, totalP)
+        end
+        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+            "|cfff5c747[VoidCasino PvP]|r %s Pot Split (%d-way)! Received %.2f C (Pot: %.2f C — %s).",
+            room.modeTag, #winnerKeys, share, totalPot, splitNames
+        ))
+    elseif not room.settled then
+        if wager > 0 then
+            ns.RecordPvPOutcome(room.modeId, room.modeTag, nil, false, false, wager, room.verifiedHash or room.roomId, 0, totalP)
+        end
+        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+            "|cfff5c747[VoidCasino PvP]|r %d-player %s ended in a %d-way pot split (%s — %.2f C each).",
+            totalP, room.modeTag, #winnerKeys, splitNames, share
+        ))
+    else
+        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+            "|cfff5c747[VoidCasino PvP]|r Match concluded — %d-way pot split (%s — %.2f C each).",
+            #winnerKeys, splitNames, share
+        ))
+    end
+
+    local mod = PvP.GetModeInfo(room.modeId)
+    if mod and mod.OnMatchEnd then
+        mod:OnMatchEnd(room, { isSplit = true, winnerKeys = winnerKeys, share = share, reason = reasonText })
+    end
+    if ns.RefreshHub then ns.RefreshHub() end
+    self:RefreshUI()
+end
+
 -- ============================================================================
 -- Incoming MP Packet Handler
 -- ============================================================================
@@ -676,7 +769,11 @@ function PvP:HandleMPPacket(cmd, body, channel, sender, strippedSender)
             notified    = false,
             dismissed   = false,
         }
-        entry.startCap    = PvP.SanitizeStartCap(capStr)
+        if mod.supportsMineCount then
+            entry.mineCount = PvP.SanitizeMineCount(capStr)
+        else
+            entry.startCap = PvP.SanitizeStartCap(capStr)
+        end
         entry.playerCount = math.max(1, tonumber(cntStr) or 1)
         entry.maxPlayers  = math.min(CFG.MAX_PLAYERS, math.max(2, tonumber(maxStr) or CFG.MAX_PLAYERS))
         entry.expiresAt   = now + CFG.OPEN_TTL
@@ -700,8 +797,9 @@ function PvP:HandleMPPacket(cmd, body, channel, sender, strippedSender)
             DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Room was closed by host.")
         end
         if mpState.room and mpState.room.roomId == roomId and mpState.room.phase == "STAGING" and not mpState.room.isHost then
+            local closedMode = GetModeLabel(mpState.room.modeId)
             mpState.room = nil
-            DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Host closed the Death Roll staging room.")
+            DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Host closed the " .. closedMode .. " staging room.")
         end
         self:RefreshUI()
 
@@ -757,6 +855,7 @@ function PvP:HandleMPPacket(cmd, body, channel, sender, strippedSender)
             if not iAmListed then return end
             local pj = mpState.pendingJoin
             local mod = PvP.GetModeInfo(pj.modeId)
+            local isMineMode = mod and mod.supportsMineCount
             mpState.pendingJoin = nil
             mpState.openRooms[roomId] = nil
             mpState.room = {
@@ -767,7 +866,8 @@ function PvP:HandleMPPacket(cmd, body, channel, sender, strippedSender)
                 isMultiPlayer  = true,
                 channel        = pj.channel,
                 wager          = pj.wager,
-                startCap       = PvP.SanitizeStartCap(capStr),
+                startCap       = isMineMode and 10000 or PvP.SanitizeStartCap(capStr),
+                mineCount      = isMineMode and PvP.SanitizeMineCount(capStr) or 4,
                 maxPlayers     = CFG.MAX_PLAYERS,
                 chatAnnounce   = (chatFlag == "1"),
                 hostKey        = senderKey,
@@ -796,10 +896,16 @@ function PvP:HandleMPPacket(cmd, body, channel, sender, strippedSender)
         local room = mpState.room
         if room and room.roomId == roomId and not room.isHost and room.phase == "STAGING" and senderKey == room.hostKey then
             if not iAmListed then
+                local removedMode = GetModeLabel(room.modeId)
                 mpState.room = nil
-                DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Removed from Death Roll room.")
+                DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Removed from " .. removedMode .. " room.")
             else
-                room.startCap = PvP.SanitizeStartCap(capStr)
+                local mod = PvP.GetModeInfo(room.modeId)
+                if mod and mod.supportsMineCount then
+                    room.mineCount = PvP.SanitizeMineCount(capStr)
+                else
+                    room.startCap = PvP.SanitizeStartCap(capStr)
+                end
                 room.chatAnnounce = (chatFlag == "1")
                 room.players = parsed
                 room.lastHostTime = now
@@ -834,7 +940,12 @@ function PvP:HandleMPPacket(cmd, body, channel, sender, strippedSender)
             return
         end
 
-        room.startCap = PvP.SanitizeStartCap(capStr)
+        local mod = PvP.GetModeInfo(room.modeId)
+        if mod and mod.supportsMineCount then
+            room.mineCount = PvP.SanitizeMineCount(capStr)
+        else
+            room.startCap = PvP.SanitizeStartCap(capStr)
+        end
         room.chatAnnounce = (chatFlag == "1")
         room.escrowLocked = res
         room.phase = "HANDSHAKE_COMMIT"
@@ -1016,8 +1127,9 @@ function PvP:OnMPGroupRosterUpdate()
     if Net.CanSend(room.channel) then return end
 
     if room.phase == "STAGING" then
+        local modeLabel = GetModeLabel(room.modeId)
         mpState.room = nil
-        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Left " .. tostring(room.channel) .. " — Death Roll staging room closed.")
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Left " .. tostring(room.channel) .. " — " .. modeLabel .. " staging room closed.")
         self:RefreshUI()
     elseif room.phase == "HANDSHAKE_COMMIT" or room.phase == "HANDSHAKE_REVEAL" then
         AbortMPRoom("Left group during handshake — escrow refunded.", true, false)
@@ -1060,8 +1172,9 @@ function PvP:TickMP(now)
                 end
             else
                 if (now - (room.lastHostTime or now)) >= CFG.STAGING_HOST_TTL then
+                    local modeLabel = GetModeLabel(room.modeId)
                     mpState.room = nil
-                    DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Host went offline — left Death Roll staging room.")
+                    DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Host went offline — left " .. modeLabel .. " staging room.")
                     changed = true
                 end
             end

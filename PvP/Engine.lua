@@ -27,7 +27,8 @@ local state = {
     openChannel   = "GUILD",
     lobbyTab      = "DIRECT",
     startCap      = 10000,
-    incoming      = {}, -- [matchId] = { matchId, modeId, wager, peerTarget, peerDisplay, expiresAt, startCap }
+    mineCount     = 4,
+    incoming      = {}, -- [matchId] = { matchId, modeId, wager, peerTarget, peerDisplay, expiresAt, startCap, mineCount }
     openTables    = {}, -- [offerId] = { offerId, modeId, wager, channel, hostTarget, hostDisplay, expiresAt }
     outgoing      = nil, -- { matchId, modeId, wager, peerTarget, peerDisplay, expiresAt, isOpenTake, startCap }
     hostedOffer   = nil, -- { offerId, modeId, wager, channel, lastBroadcast, expiresAt }
@@ -55,6 +56,9 @@ local ui = {
     wagerMax      = nil,
     capRow        = nil,
     capInput      = nil,
+    mineRow       = nil,
+    mineDropdown  = nil,
+    mineInput     = nil,
     matchSection  = nil,
     tabDirectBtn  = nil,
     tabOpenBtn    = nil,
@@ -129,17 +133,37 @@ local function FormatCapShort(cap)
     return tostring(n)
 end
 
+local function SanitizeMineCount(raw)
+    local n = math.floor(tonumber(raw) or 4)
+    if n ~= n or n == math.huge then n = 4 end
+    if n < 1 then n = 1 end
+    if n > 12 then n = 12 end
+    return n
+end
+
+local function FormatModeParamShort(modeId, startCap, mineCount)
+    local mod = GetModeInfo(modeId)
+    if mod and mod.supportsMineCount then
+        return string.format("%d Mines", SanitizeMineCount(mineCount))
+    elseif mod and mod.supportsStartCap then
+        return string.format("Cap: %s", FormatCapShort(startCap))
+    end
+    return ""
+end
+
 local function CanonicalKey(rawName)
     local stripped = ns.StripRealm and ns.StripRealm(rawName or "") or tostring(rawName or "")
     return string.lower(string.match(stripped, "^%s*(.-)%s*$") or "")
 end
 
-PvP.NextUniqueId     = NextUniqueId
-PvP.GetModeInfo      = GetModeInfo
-PvP.FormatWagerText  = FormatWagerText
-PvP.SanitizeStartCap = SanitizeStartCap
-PvP.FormatCapShort   = FormatCapShort
-PvP.CanonicalKey     = CanonicalKey
+PvP.NextUniqueId         = NextUniqueId
+PvP.GetModeInfo          = GetModeInfo
+PvP.FormatWagerText      = FormatWagerText
+PvP.SanitizeStartCap     = SanitizeStartCap
+PvP.SanitizeMineCount    = SanitizeMineCount
+PvP.FormatCapShort       = FormatCapShort
+PvP.FormatModeParamShort = FormatModeParamShort
+PvP.CanonicalKey         = CanonicalKey
 
 function PvP:GetIncomingCount()
     local c = 0
@@ -185,6 +209,7 @@ function PvP:RegisterMode(id, moduleTable)
         isPlaceholder       = moduleTable.isPlaceholder and true or false,
         supportsMultiPlayer = moduleTable.supportsMultiPlayer and true or false,
         supportsStartCap    = moduleTable.supportsStartCap and true or false,
+        supportsMineCount   = moduleTable.supportsMineCount and true or false,
     })
 end
 
@@ -281,10 +306,12 @@ local function RefreshToast()
                 f.acceptBtn.label:SetText("Join Table")
                 f.declineBtn.label:SetText("Dismiss")
                 f.timerText:SetText(string.format("|cfff5c747%ds|r", rem))
-                f.bodyText:SetText(string.format("|cffffffff%s|r opened |cffd8b4fe%s|r (%s • %d/%d)\nWager: |cff9d4edd%s|r  |cff888899Cap: %s|r",
+                local paramStr = FormatModeParamShort(mpRoom.modeId, mpRoom.startCap, mpRoom.mineCount)
+                local paramTag = (paramStr ~= "") and ("  |cff888899" .. paramStr .. "|r") or ""
+                f.bodyText:SetText(string.format("|cffffffff%s|r opened |cffd8b4fe%s|r (%s • %d/%d)\nWager: |cff9d4edd%s|r%s",
                     mpRoom.hostDisplay, mod and mod.label or mpRoom.modeId, mpRoom.channel,
                     mpRoom.playerCount or 1, mpRoom.maxPlayers or 40,
-                    FormatWagerText(mpRoom.wager), FormatCapShort(mpRoom.startCap)))
+                    FormatWagerText(mpRoom.wager), paramTag))
                 return
             end
         end
@@ -377,7 +404,7 @@ local function RefundMatchEscrow(match)
     ClearEscrowRecord()
 end
 
-local function CreateMatchState(matchId, modeId, wager, peerTarget, peerDisplay, isHost, startCap)
+local function CreateMatchState(matchId, modeId, wager, peerTarget, peerDisplay, isHost, startCap, mineCount)
     local now = GetTime()
     local mod = GetModeInfo(modeId)
     return {
@@ -386,6 +413,7 @@ local function CreateMatchState(matchId, modeId, wager, peerTarget, peerDisplay,
         modeTag           = mod and mod.tag or "PvP",
         isMultiPlayer     = false,
         startCap          = startCap or 10000,
+        mineCount         = mineCount or 4,
         wager             = wager or 0,
         peerTarget        = peerTarget,
         peerDisplay       = peerDisplay,
@@ -614,7 +642,7 @@ end
 
 PvP.ParseWagerForMode = ParseWagerForMode
 
-function PvP:SendDirectChallenge(targetRaw, modeId, rawWager, rawStartCap)
+function PvP:SendDirectChallenge(targetRaw, modeId, rawWager, rawStartCap, rawMineCount)
     if self:IsBusy() or self:IsInMPRoom() then
         DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Finish or leave your active match/room first.")
         return
@@ -642,6 +670,7 @@ function PvP:SendDirectChallenge(targetRaw, modeId, rawWager, rawStartCap)
 
     local mod = GetModeInfo(modeId)
     local startCap = (mod and mod.supportsStartCap) and SanitizeStartCap(rawStartCap) or nil
+    local mineCount = (mod and mod.supportsMineCount) and SanitizeMineCount(rawMineCount) or nil
     local matchId = NextUniqueId("C")
     local wagerCents = math.floor(wager * 100 + 0.5)
     local myDisplay = Net.SanitizeToken(ns.GetMyFormattedName())
@@ -652,13 +681,16 @@ function PvP:SendDirectChallenge(targetRaw, modeId, rawWager, rawStartCap)
         modeId      = modeId,
         wager       = wager,
         startCap    = startCap,
+        mineCount   = mineCount,
         peerTarget  = target,
         peerDisplay = targetDisp,
         expiresAt   = GetTime() + CFG.OUTGOING_TTL,
         isOpenTake  = false,
     }
 
-    local extra = startCap and (":cap=" .. tostring(startCap)) or ""
+    local extra = ""
+    if startCap then extra = extra .. ":cap=" .. tostring(startCap) end
+    if mineCount then extra = extra .. ":mines=" .. tostring(mineCount) end
     local pkt = string.format("PVP:CHAL:%s:%s:%d:0:%s%s", matchId, modeId, wagerCents, myDisplay, extra)
     Net.SendImmediate("WHISPER", pkt, target)
     DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff9d4edd[VoidCasino PvP]|r Challenged |cffffffff%s|r (%s).", targetDisp, FormatWagerText(wager)))
@@ -700,11 +732,13 @@ function PvP:AcceptIncoming(matchId)
 
     local wagerCents = math.floor(inv.wager * 100 + 0.5)
     local myDisplay = Net.SanitizeToken(ns.GetMyFormattedName())
-    local extra = inv.startCap and (":cap=" .. tostring(inv.startCap)) or ""
+    local extra = ""
+    if inv.startCap then extra = extra .. ":cap=" .. tostring(inv.startCap) end
+    if inv.mineCount then extra = extra .. ":mines=" .. tostring(inv.mineCount) end
     local pkt = string.format("PVP:ACCEPT:%s:%s:%d:0:%s%s", inv.matchId, inv.modeId, wagerCents, myDisplay, extra)
     Net.SendImmediate("WHISPER", pkt, inv.peerTarget)
 
-    local m = CreateMatchState(inv.matchId, inv.modeId, inv.wager, inv.peerTarget, inv.peerDisplay, false, inv.startCap)
+    local m = CreateMatchState(inv.matchId, inv.modeId, inv.wager, inv.peerTarget, inv.peerDisplay, false, inv.startCap, inv.mineCount)
     EnterCommitPhase(m)
 end
 
@@ -868,13 +902,16 @@ local function HandlePvPPacket(message, channel, sender, strippedSender)
         end
         if state.incoming[matchId] then return end
         local capStr = string.match(extra or "", "cap=(%d+)")
+        local minesStr = string.match(extra or "", "mines=(%d+)")
         local startCap = capStr and SanitizeStartCap(capStr) or nil
+        local mineCount = minesStr and SanitizeMineCount(minesStr) or nil
         local peerDisp = (dispRaw and dispRaw ~= "") and ns.FormatPlayerName(dispRaw) or ns.FormatPlayerName(strippedSender)
         local inv = {
             matchId     = matchId,
             modeId      = modeId,
             wager       = wager,
             startCap    = startCap,
+            mineCount   = mineCount,
             peerTarget  = sender,
             peerDisplay = peerDisp,
             expiresAt   = now + CFG.CHALLENGE_TTL,
@@ -893,9 +930,11 @@ local function HandlePvPPacket(message, channel, sender, strippedSender)
             return
         end
         local capStr = string.match(extra or "", "cap=(%d+)")
+        local minesStr = string.match(extra or "", "mines=(%d+)")
         local startCap = (capStr and SanitizeStartCap(capStr)) or out.startCap
+        local mineCount = (minesStr and SanitizeMineCount(minesStr)) or out.mineCount
         local peerDisp = (dispRaw and dispRaw ~= "") and ns.FormatPlayerName(dispRaw) or out.peerDisplay
-        local m = CreateMatchState(matchId, out.modeId, out.wager, sender, peerDisp, not out.isOpenTake, startCap)
+        local m = CreateMatchState(matchId, out.modeId, out.wager, sender, peerDisp, not out.isOpenTake, startCap, mineCount)
         state.openTables[matchId] = nil
         EnterCommitPhase(m)
 
@@ -1104,8 +1143,10 @@ function PvP:BuildMatchShell(parent, modeInfo)
                 if m.phase == "STAGING" then
                     titleText:SetText(string.format("|cff9d4edd%s|r  |cffffffffStaging (%d/%d)|r  |cff888899•|r  %s",
                         modeInfo.label, totalP, m.maxPlayers or 40, potStr))
-                    seedText:SetText(string.format("|cff888899%s Room  •  Start Cap: %s  •  %s|r",
-                        tostring(m.channel or "GROUP"), FormatCapShort(m.startCap),
+                    local paramStr = FormatModeParamShort(m.modeId, m.startCap, m.mineCount)
+                    local paramPart = (paramStr ~= "") and (paramStr .. "  •  ") or ""
+                    seedText:SetText(string.format("|cff888899%s Room  •  %s%s|r",
+                        tostring(m.channel or "GROUP"), paramPart,
                         m.isHost and "You are Host — click Start Match when ready." or "Waiting for Host to start match..."))
                     pingText:SetText(string.format("|cffd8b4fe%s|r", tostring(m.channel or "GROUP")))
                     forfeitBtn:Hide()
@@ -1218,6 +1259,14 @@ local function MatchCapPreset(val)
     return "CUSTOM"
 end
 
+local function MatchMinePreset(val)
+    local n = tonumber(val)
+    if n == 3 or n == 4 or n == 6 or n == 8 then
+        return n
+    end
+    return "CUSTOM"
+end
+
 function PvP:RefreshUI()
     for _, shell in pairs(ui.shells) do
         shell:Refresh()
@@ -1241,20 +1290,26 @@ function PvP:RefreshUI()
         ui.modeDropdown:SetValue(state.selectedMode, true)
     end
 
-    -- Wager & Optional Start Cap Controls vs Coming Soon Placeholder Lock
+    -- Wager & Optional Start Cap / Mine Count Controls vs Coming Soon Placeholder Lock
     local selMod = GetModeInfo(state.selectedMode)
     local isComingSoon = selMod and selMod.isPlaceholder
     local showCap = selMod and selMod.supportsStartCap and not isComingSoon
+    local showMine = selMod and selMod.supportsMineCount and not isComingSoon
     local isMPMode = selMod and selMod.supportsMultiPlayer and not isComingSoon
 
     if ui.capRow then
         ui.capRow:SetShown(showCap and true or false)
+    end
+    if ui.mineRow then
+        ui.mineRow:SetShown(showMine and true or false)
     end
 
     if ui.matchSection then
         ui.matchSection:ClearAllPoints()
         if showCap and ui.capRow then
             ui.matchSection:SetPoint("TOPLEFT", ui.capRow, "BOTTOMLEFT", 0, -10)
+        elseif showMine and ui.mineRow then
+            ui.matchSection:SetPoint("TOPLEFT", ui.mineRow, "BOTTOMLEFT", 0, -10)
         else
             ui.matchSection:SetPoint("TOPLEFT", ui.wagerInput, "BOTTOMLEFT", 0, -14)
         end
@@ -1386,6 +1441,7 @@ function PvP:RefreshUI()
                 playerCount = rm.playerCount or 1,
                 maxPlayers  = rm.maxPlayers or 40,
                 startCap    = rm.startCap or 10000,
+                mineCount   = rm.mineCount or 4,
                 expiresAt   = rm.expiresAt,
             })
         end
@@ -1401,9 +1457,12 @@ function PvP:RefreshUI()
             row.offerId = tbl.id
             row.isMP = tbl.isMP
             if tbl.isMP then
+                local paramTag = (mod and mod.supportsMineCount)
+                    and string.format("%dM", SanitizeMineCount(tbl.mineCount))
+                    or FormatCapShort(tbl.startCap)
                 row.left:SetText(string.format("|cff9d4edd[%s]|r |cffffffff%s|r  |cffd8b4fe%s|r |cff888899(%d/%d·%s)|r",
                     chTag, tbl.hostDisplay, mod and mod.tag or tbl.modeId,
-                    tbl.playerCount, tbl.maxPlayers, FormatCapShort(tbl.startCap)))
+                    tbl.playerCount, tbl.maxPlayers, paramTag))
             else
                 row.left:SetText(string.format("|cff9d4edd[%s]|r |cffffffff%s|r  |cffd8b4fe%s|r",
                     chTag, tbl.hostDisplay, mod and mod.label or tbl.modeId))
@@ -1577,6 +1636,53 @@ function PvP:BuildLobby(parent)
         end
     end)
 
+    local mineRow = CreateFrame("Frame", nil, left)
+    mineRow:SetPoint("TOPLEFT", 10, -102)
+    mineRow:SetSize(236, 40)
+    mineRow:Hide()
+    ui.mineRow = mineRow
+
+    local mineLbl = mineRow:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    mineLbl:SetPoint("TOPLEFT", 0, 0)
+    mineLbl:SetText("|cff888899Mines (4x4 Grid):|r")
+
+    ui.mineDropdown = ns.CreateDropdown(mineRow, 126, 24, {
+        onChange = function(val)
+            if val == "CUSTOM" then
+                if ui.mineInput then ui.mineInput:SetFocus() end
+                return
+            end
+            state.mineCount = SanitizeMineCount(val)
+            if ui.mineInput then
+                ui.mineInput:SetText(tostring(state.mineCount))
+            end
+        end,
+    })
+    ui.mineDropdown:SetPoint("TOPLEFT", 0, -14)
+    ui.mineDropdown:SetOptions({
+        { value = 3,        label = "3 (19%)" },
+        { value = 4,        label = "4 (25%)" },
+        { value = 6,        label = "6 (38%)" },
+        { value = 8,        label = "8 (50%)" },
+        { value = "CUSTOM", label = "Custom" },
+    })
+    ui.mineDropdown:SetValue(MatchMinePreset(state.mineCount), true)
+
+    ui.mineInput = ns.CreateEditBox(mineRow, 104, 24, tostring(state.mineCount))
+    ui.mineInput:SetPoint("LEFT", ui.mineDropdown, "RIGHT", 6, 0)
+    ui.mineInput:SetScript("OnTextChanged", function(self, userInput)
+        if not userInput then return end
+        local n = tonumber(self:GetText())
+        if n and n >= 1 then
+            state.mineCount = SanitizeMineCount(n)
+            if ui.mineDropdown then
+                ui.mineDropdown:SetValue(MatchMinePreset(state.mineCount), true)
+            end
+        elseif ui.mineDropdown then
+            ui.mineDropdown:SetValue("CUSTOM", true)
+        end
+    end)
+
     -- Segmented Match Hosting Section (Direct 1v1 | Open Table)
     local matchSection = CreateFrame("Frame", nil, left)
     matchSection:SetPoint("TOPLEFT", ui.wagerInput, "BOTTOMLEFT", 0, -14)
@@ -1625,7 +1731,8 @@ function PvP:BuildLobby(parent)
     ui.chalBtn:SetPoint("TOPLEFT", 0, -48)
     ui.chalBtn:SetScript("OnClick", function()
         local capVal = ui.capInput and ui.capInput:GetText() or state.startCap
-        PvP:SendDirectChallenge(ui.oppInput:GetText(), state.selectedMode, ui.wagerInput:GetText(), capVal)
+        local mineVal = ui.mineInput and ui.mineInput:GetText() or state.mineCount
+        PvP:SendDirectChallenge(ui.oppInput:GetText(), state.selectedMode, ui.wagerInput:GetText(), capVal, mineVal)
     end)
 
     local openPane = CreateFrame("Frame", nil, matchSection)
@@ -1665,8 +1772,10 @@ function PvP:BuildLobby(parent)
             return
         end
         if selMod and selMod.supportsMultiPlayer and PvP.HostMPRoom then
-            local capVal = ui.capInput and ui.capInput:GetText() or state.startCap
-            PvP:HostMPRoom(state.openChannel, state.selectedMode, ui.wagerInput:GetText(), capVal)
+            local paramVal = selMod.supportsMineCount
+                and (ui.mineInput and ui.mineInput:GetText() or state.mineCount)
+                or (ui.capInput and ui.capInput:GetText() or state.startCap)
+            PvP:HostMPRoom(state.openChannel, state.selectedMode, ui.wagerInput:GetText(), paramVal)
         else
             PvP:PostOpenTable(state.openChannel, state.selectedMode, ui.wagerInput:GetText())
         end

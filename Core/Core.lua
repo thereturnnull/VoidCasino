@@ -434,11 +434,19 @@ function ns.RecordPvPOutcome(modeId, modeTag, opponentDisplay, won, isDraw, wage
     local pCount = math.max(2, math.floor(tonumber(playerCount) or 2))
     local oppName = (pCount > 2) and string.format("%d-Player Pod", pCount) or ns.FormatPlayerName(opponentDisplay or "Opponent")
     local hash = shortHash or string.sub(ns.GenerateRoundHash(wager), 1, 16)
-    local totalPayout = won and (tonumber(payoutAmt) or (wager * 2)) or (isDraw and wager or 0)
-    local winProfit = won and math.max(0, math.floor((totalPayout - wager) * 100 + 0.5) / 100) or 0
+    local totalPayout = won and (tonumber(payoutAmt) or (wager * 2)) or (isDraw and (tonumber(payoutAmt) or wager) or 0)
+    local splitProfit = isDraw and math.max(0, math.floor((totalPayout - wager) * 100 + 0.5) / 100) or 0
+    local winProfit = won and math.max(0, math.floor((totalPayout - wager) * 100 + 0.5) / 100) or splitProfit
 
     if isDraw then
         stats.draws = (stats.draws or 0) + 1
+        if splitProfit > 0 then
+            db.netProfit = math.floor(((db.netProfit or 0) + splitProfit) * 100 + 0.5) / 100
+            stats.netProfit = math.floor(((stats.netProfit or 0) + splitProfit) * 100 + 0.5) / 100
+            if db.credits > (db.peakBalance or 0) then
+                db.peakBalance = db.credits
+            end
+        end
     elseif won then
         db.wins = (db.wins or 0) + 1
         stats.wins = (stats.wins or 0) + 1
@@ -471,7 +479,7 @@ function ns.RecordPvPOutcome(modeId, modeTag, opponentDisplay, won, isDraw, wage
         isSelf      = true,
         isPvP       = true,
         bet         = wager,
-        mult        = won and (totalPayout / wager) or (isDraw and 1.0 or 0.0),
+        mult        = (won or isDraw) and (totalPayout / wager) or 0.0,
         profit      = winProfit,
         won         = won and true or false,
         isDraw      = isDraw and true or false,

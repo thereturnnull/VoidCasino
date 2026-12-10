@@ -182,6 +182,9 @@ local function FormatLatestPreview(entry)
             targetStr = "You vs " .. ns.FormatPlayerName(entry.opponent or "Opponent")
         end
         if entry.isDraw then
+            if (entry.profit or 0) > 0.005 then
+                return string.format("%s|cffffffff%s|r  |cfff5c747SPLIT +%.2f|r", tag, targetStr, entry.profit)
+            end
             return string.format("%s|cffffffff%s|r  |cfff5c747DRAW|r", tag, targetStr)
         elseif entry.won then
             return string.format("%s|cffffffff%s|r  |cff42d98f+%.2f|r", tag, targetStr, entry.profit or entry.bet or 0)
@@ -588,7 +591,11 @@ function ns.RefreshHub()
                 end
                 if entry.isDraw then
                     row.bgTex:SetColorTexture(unpack(COLORS.goldDim))
-                    row.outcome:SetText("|cfff5c747DRAW   0.00|r")
+                    if (entry.profit or 0) > 0.005 then
+                        row.outcome:SetText(string.format("|cfff5c747SPLIT +%.2f|r", entry.profit))
+                    else
+                        row.outcome:SetText("|cfff5c747DRAW   0.00|r")
+                    end
                 elseif entry.won then
                     row.bgTex:SetColorTexture(0.16, 0.10, 0.25, 0.75)
                     row.outcome:SetText(string.format("|cffd8b4feWIN   +%.2f|r", entry.profit or entry.bet or 0))
