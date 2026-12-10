@@ -1,0 +1,1469 @@
+-- ============================================================================
+-- VoidCasino - PvP/Engine.lua
+-- PvP Matchmaking, Open Lobby, Direct 1v1 Challenges, Toast/Chat Alerts,
+-- Escrow Accounting, Heartbeat Timeout & Commit-Reveal Fairness Engine
+-- ============================================================================
+
+local ADDON_NAME, ns = ...
+local COLORS = ns.COLORS
+local Net = ns.Net
+
+local CFG = {
+    CHALLENGE_TTL             = 45,
+    OUTGOING_TTL              = 45,
+    OPEN_TABLE_TTL            = 60,
+    OPEN_REBROADCAST_INTERVAL = 25,
+    HEARTBEAT_INTERVAL        = 10,
+    HEARTBEAT_TIMEOUT         = 50,
+    HANDSHAKE_TIMEOUT         = 20,
+    MAX_INCOMING              = 3,
+    MAX_OPEN_TABLES           = 5,
+    TICK_CADENCE              = 0.5,
+}
+
+local state = {
+    initialized   = false,
+    selectedMode  = "DEATHROLL",
+    openChannel   = "GUILD",
+    incoming      = {}, -- [matchId] = { matchId, modeId, wager, isDemo, peerTarget, peerDisplay, expiresAt }
+    openTables    = {}, -- [offerId] = { offerId, modeId, wager, isDemo, channel, hostTarget, hostDisplay, expiresAt }
+    outgoing      = nil, -- { matchId, modeId, wager, isDemo, peerTarget, peerDisplay, expiresAt, isOpenTake }
+    hostedOffer   = nil, -- { offerId, modeId, wager, isDemo, channel, lastBroadcast, expiresAt }
+    match         = nil, -- Active match table
+    tickAccum     = 0,
+    idCounter     = 0,
+}
+
+local ui = {
+    lobby         = nil,
+    toast         = nil,
+    shells        = {}, -- [modeId] = shellObj
+    modeBtns      = {},
+    chanBtns       = {},
+    incomingRows  = {},
+    openRows      = {},
+    statsText     = nil,
+    wagerTitle    = nil,
+    wagerInput    = nil,
+    wagerHalf     = nil,
+    wager2x       = nil,
+    wagerMax      = nil,
+    oppInput      = nil,
+    chalBtn       = nil,
+    postBtn       = nil,
+    notifyInfo    = nil,
+    statusText    = nil,
+    statusActBtn  = nil,
+}
+
+local PvP = {}
+ns.PvP = PvP
+
+-- ============================================================================
+-- Internal Helpers & Deterministic Shared PRNG
+-- ============================================================================
+local function GetModeInfo(modeId)
+    return ns.PvPModes and ns.PvPModes[modeId] or nil
+end
+
+local function NextUniqueId(prefix)
+    state.idCounter = (state.idCounter % 9999) + 1
+    local t = GetServerTime and GetServerTime() or 0
+    local r = math.floor(ns.NextRandomFloat() * 46655)
+    return string.format("%s%s%s%s", prefix or "M", Net.EncodeB36(t % 46656), Net.EncodeB36(r), Net.EncodeB36(state.idCounter))
+end
+
+local function CreateSharedRNG(seedA, seedB, matchId)
+    local s1, s2 = tostring(seedA), tostring(seedB)
+    if s1 > s2 then s1, s2 = s2, s1 end
+    local h1 = Net.HashString32(s1 .. ":" .. s2 .. ":" .. tostring(matchId))
+    local h2 = Net.HashString32(s2 .. ":" .. s1 .. ":VC")
+    local hashHex = h1 .. h2
+    local rngState = tonumber(h1, 16) or 1337
+    if rngState <= 0 then rngState = 1337 end
+
+    local rng = {}
+    function rng:NextFloat()
+        rngState = (rngState * 48271) % 2147483647
+        if rngState == 0 then rngState = 987654321 end
+        return (rngState % 1000000) / 1000000
+    end
+    function rng:Roll(maxVal)
+        local n = math.max(1, math.floor(tonumber(maxVal) or 100))
+        return math.floor(self:NextFloat() * n) + 1
+    end
+    return rng, hashHex
+end
+
+local function FormatWagerText(wager, isDemo)
+    if isDemo or (wager or 0) <= 0 then
+        return "0.00 C (Test)"
+    end
+    return string.format("%.2f C", wager)
+end
+
+function PvP:GetIncomingCount()
+    local c = 0
+    for _ in pairs(state.incoming) do c = c + 1 end
+    return c
+end
+
+function PvP:IsBusy()
+    if not state.match then return false end
+    local p = state.match.phase
+    return p == "HANDSHAKE_COMMIT" or p == "HANDSHAKE_REVEAL" or p == "ACTIVE"
+end
+
+function PvP:GetActiveMatch()
+    return state.match
+end
+
+function PvP:RegisterMode(id, moduleTable)
+    if type(id) ~= "string" or type(moduleTable) ~= "table" then return end
+    ns.PvPModes[id] = moduleTable
+    for _, existing in ipairs(ns.PvPOrder) do
+        if existing.id == id then return end
+    end
+    table.insert(ns.PvPOrder, {
+        id            = id,
+        label         = moduleTable.label or id,
+        tag           = moduleTable.tag or id,
+        isPlaceholder = moduleTable.isPlaceholder and true or false,
+    })
+end
+
+-- ============================================================================
+-- Challenge Notification Toast & Chat Controller
+-- ============================================================================
+local function EnsureToastFrame()
+    if ui.toast then return ui.toast end
+
+    local f = CreateFrame("Frame", "VoidCasinoPvPToast", UIParent)
+    f:SetSize(316, 108)
+    f:SetPoint("TOP", UIParent, "TOP", 0, -110)
+    f:SetFrameStrata("DIALOG")
+    f:SetMovable(true)
+    f:SetClampedToScreen(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    ns.StyleBox(f, COLORS.bgMain, COLORS.purpleBright)
+    f:Hide()
+
+    local bar = CreateFrame("Frame", nil, f)
+    bar:SetPoint("TOPLEFT", 1, -1)
+    bar:SetPoint("TOPRIGHT", -1, -1)
+    bar:SetHeight(24)
+    ns.StyleBox(bar, COLORS.bgPanel, COLORS.border)
+
+    local hdr = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hdr:SetPoint("LEFT", 10, 0)
+    hdr:SetText("|cff9d4eddVOIDCASINO PVP CHALLENGE|r")
+
+    f.timerText = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    f.timerText:SetPoint("RIGHT", -10, 0)
+    f.timerText:SetText("45s")
+
+    f.bodyText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    f.bodyText:SetPoint("TOPLEFT", 12, -32)
+    f.bodyText:SetPoint("TOPRIGHT", -12, -32)
+    f.bodyText:SetJustifyH("LEFT")
+
+    f.acceptBtn = ns.CreateCustomButton(f, 136, 26, "Accept", true)
+    f.acceptBtn:SetPoint("BOTTOMLEFT", 12, 10)
+    f.acceptBtn:SetScript("OnClick", function()
+        if f.currentMatchId then
+            PvP:AcceptIncoming(f.currentMatchId)
+        end
+    end)
+
+    f.declineBtn = ns.CreateCustomButton(f, 136, 26, "Decline", false)
+    f.declineBtn:SetPoint("BOTTOMRIGHT", -12, 10)
+    f.declineBtn:SetScript("OnClick", function()
+        if f.currentMatchId then
+            PvP:DeclineIncoming(f.currentMatchId)
+        end
+    end)
+
+    ui.toast = f
+    return f
+end
+
+local function RefreshToast()
+    local mode = ns.Settings and ns.Settings.GetPvPNotifyMode() or "TOAST"
+    if mode ~= "TOAST" then
+        if ui.toast then ui.toast:Hide() end
+        return
+    end
+
+    local f = ui.toast
+    if f and f.currentMatchId and state.incoming[f.currentMatchId] then
+        local inv = state.incoming[f.currentMatchId]
+        local mod = GetModeInfo(inv.modeId)
+        local rem = math.max(0, math.ceil(inv.expiresAt - GetTime()))
+        f.timerText:SetText(string.format("|cfff5c747%ds|r", rem))
+        f.bodyText:SetText(string.format("|cffffffff%s|r challenges you to |cffd8b4fe%s|r\nWager: |cff9d4edd%s|r",
+            inv.peerDisplay, mod and mod.label or inv.modeId, FormatWagerText(inv.wager, inv.isDemo)))
+        return
+    end
+
+    -- Find next available incoming challenge if current expired/handled
+    local nextInv = nil
+    for _, inv in pairs(state.incoming) do
+        if not nextInv or inv.expiresAt > nextInv.expiresAt then
+            nextInv = inv
+        end
+    end
+    if nextInv then
+        local toast = EnsureToastFrame()
+        toast.currentMatchId = nextInv.matchId
+        toast:Show()
+        RefreshToast()
+    elseif f then
+        f.currentMatchId = nil
+        f:Hide()
+    end
+end
+
+local function NotifyIncomingChallenge(inv)
+    local mod = GetModeInfo(inv.modeId)
+    local modeLabel = mod and mod.label or inv.modeId
+    local wagerStr = FormatWagerText(inv.wager, inv.isDemo)
+    local notifyMode = ns.Settings and ns.Settings.GetPvPNotifyMode() or "TOAST"
+
+    if ns.UpdatePvPBadge then
+        ns.UpdatePvPBadge(PvP:GetIncomingCount())
+    end
+
+    if notifyMode == "TOAST" then
+        local toast = EnsureToastFrame()
+        toast.currentMatchId = inv.matchId
+        toast:Show()
+        RefreshToast()
+        if not (ns.IsHubShown and ns.IsHubShown()) then
+            DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                "|cff9d4edd[VoidCasino PvP]|r |cffffffff%s|r challenged you to |cffd8b4fe%s|r (%s).",
+                inv.peerDisplay, modeLabel, wagerStr
+            ))
+        end
+    else
+        if ui.toast then ui.toast:Hide() end
+        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+            "|cff9d4edd[VoidCasino PvP]|r |cffffffff%s|r challenged you to |cffd8b4fe%s|r (%s) — open |cffffffff/vcasino|r -> |cff9d4eddPvP|r to respond.",
+            inv.peerDisplay, modeLabel, wagerStr
+        ))
+    end
+end
+
+-- ============================================================================
+-- Escrow, Commit-Reveal Handshake & Match Lifecycle
+-- ============================================================================
+local function ClearEscrowRecord()
+    if ns.db then
+        ns.db.activePvpEscrow = nil
+    end
+end
+
+local function RefundMatchEscrow(match)
+    if not match or (match.escrowLocked or 0) <= 0 then
+        ClearEscrowRecord()
+        return
+    end
+    ns.AddCredits(match.escrowLocked)
+    match.escrowLocked = 0
+    ClearEscrowRecord()
+end
+
+local function CreateMatchState(matchId, modeId, wager, isDemo, peerTarget, peerDisplay, isHost)
+    local now = GetTime()
+    local mod = GetModeInfo(modeId)
+    return {
+        matchId           = matchId,
+        modeId            = modeId,
+        modeTag           = mod and mod.tag or "PvP",
+        wager             = wager or 0,
+        isDemo            = isDemo and true or false,
+        peerTarget        = peerTarget,
+        peerDisplay       = peerDisplay,
+        isHost            = isHost and true or false,
+        phase             = "HANDSHAKE_COMMIT",
+        phaseStartedAt    = now,
+        lastPeerTime      = now,
+        lastPingSent      = now,
+        escrowLocked      = 0,
+        mySeed            = nil,
+        myCommit          = nil,
+        oppCommit         = nil,
+        oppSeed           = nil,
+        rng               = nil,
+        verifiedHash      = nil,
+        outSeq            = 0,
+        inSeq             = 0,
+        incomingDrawOffer = false,
+        outgoingDrawOffer = false,
+    }
+end
+
+local function AbortMatch(reasonText, refund)
+    local m = state.match
+    if not m then return end
+    if refund then
+        RefundMatchEscrow(m)
+    else
+        ClearEscrowRecord()
+    end
+    local mod = GetModeInfo(m.modeId)
+    state.match = nil
+    if mod and mod.OnMatchEnd then
+        mod:OnMatchEnd(m, { aborted = true, reason = reasonText })
+    end
+    DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r " .. (reasonText or "Match aborted."))
+    if ns.SetHashText then ns.SetHashText("PvP Match Ended") end
+    if ns.RefreshHub then ns.RefreshHub() end
+    PvP:RefreshUI()
+end
+
+local function TryAdvanceHandshake()
+    local m = state.match
+    if not m then return end
+
+    if m.phase == "HANDSHAKE_COMMIT" and m.myCommit and m.oppCommit then
+        m.phase = "HANDSHAKE_REVEAL"
+        m.phaseStartedAt = GetTime()
+        Net.SendImmediate("WHISPER", string.format("PVP:REVEAL:%s:%s", m.matchId, m.mySeed), m.peerTarget)
+    end
+
+    if m.phase == "HANDSHAKE_REVEAL" and m.mySeed and m.oppSeed then
+        if Net.HashString32(m.oppSeed) ~= m.oppCommit then
+            AbortMatch("Commit-reveal verification failed! Wager refunded.", true)
+            return
+        end
+
+        local rng, hashHex = CreateSharedRNG(m.mySeed, m.oppSeed, m.matchId)
+        m.rng = rng
+        m.verifiedHash = hashHex
+        m.phase = "ACTIVE"
+        m.phaseStartedAt = GetTime()
+        m.lastPeerTime = GetTime()
+        m.lastPingSent = GetTime()
+
+        if ns.db and ns.db.activePvpEscrow then
+            ns.db.activePvpEscrow.hash = hashHex
+        end
+
+        if ns.SetHashText then
+            ns.SetHashText("PvP Verified Seed: " .. hashHex)
+        end
+
+        local mod = GetModeInfo(m.modeId)
+        if mod and mod.OnMatchStart then
+            mod:OnMatchStart(m)
+        end
+        PvP:RefreshUI()
+    end
+end
+
+local function EnterCommitPhase(m)
+    state.match = m
+    state.outgoing = nil
+    if state.hostedOffer then
+        Net.SendImmediate(state.hostedOffer.channel, "PVP:CLOSE:" .. state.hostedOffer.offerId)
+        state.hostedOffer = nil
+    end
+
+    if not m.isDemo and m.wager > 0 then
+        local ok, res = ns.DeductExactCredits(m.wager)
+        if not ok then
+            Net.SendImmediate("WHISPER", string.format("PVP:DECLINE:%s:NO_CREDITS", m.matchId), m.peerTarget)
+            state.match = nil
+            DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Could not lock escrow: " .. tostring(res))
+            PvP:RefreshUI()
+            return false
+        end
+        m.escrowLocked = res
+        if ns.db then
+            ns.db.activePvpEscrow = {
+                matchId  = m.matchId,
+                modeId   = m.modeId,
+                modeTag  = m.modeTag,
+                opponent = m.peerDisplay,
+                wager    = m.escrowLocked,
+                hash     = m.matchId,
+            }
+        end
+    end
+
+    m.mySeed = string.format("%d_%d_%d", GetServerTime and GetServerTime() or 0, math.floor(ns.NextRandomFloat() * 1e9), math.floor((GetTime() or 0) * 1000))
+    m.myCommit = Net.HashString32(m.mySeed)
+    Net.SendImmediate("WHISPER", string.format("PVP:COMMIT:%s:%s", m.matchId, m.myCommit), m.peerTarget)
+
+    if ns.OpenHubToPvP then
+        ns.OpenHubToPvP(m.modeId)
+    end
+    TryAdvanceHandshake()
+    PvP:RefreshUI()
+    return true
+end
+
+function PvP:ConcludeMatch(won, isDraw, reasonText)
+    local m = state.match
+    if not m then return end
+    state.match = nil
+    ClearEscrowRecord()
+
+    local wager = m.escrowLocked or 0
+    if not m.isDemo and wager > 0 then
+        if isDraw then
+            ns.AddCredits(wager)
+        elseif won then
+            ns.AddCredits(wager * 2)
+        end
+        ns.RecordPvPOutcome(m.modeId, m.modeTag, m.peerDisplay, won, isDraw, wager, m.verifiedHash or m.matchId)
+    end
+
+    local mod = GetModeInfo(m.modeId)
+    if mod and mod.OnMatchEnd then
+        mod:OnMatchEnd(m, { won = won, isDraw = isDraw, reason = reasonText })
+    end
+
+    local statusTag
+    if m.isDemo or wager <= 0 then
+        statusTag = isDraw and "Test match cancelled cleanly" or (won and "Test match won" or "Test match forfeited")
+    elseif isDraw then
+        statusTag = string.format("Match cancelled — %.2f C refunded", wager)
+    elseif won then
+        statusTag = string.format("Victory vs %s! +%.2f C profit", m.peerDisplay, wager)
+    else
+        statusTag = string.format("Defeat vs %s (-%.2f C)", m.peerDisplay, wager)
+    end
+    DEFAULT_CHAT_FRAME:AddMessage("|cff9d4edd[VoidCasino PvP]|r " .. statusTag .. (reasonText and (" (" .. reasonText .. ")") or ""))
+
+    if ns.RefreshHub then ns.RefreshHub() end
+    PvP:RefreshUI()
+end
+
+function PvP:SendAction(actionType, payload)
+    local m = state.match
+    if not m or m.phase ~= "ACTIVE" then return false end
+    m.outSeq = m.outSeq + 1
+    local safeType = Net.SanitizeToken(tostring(actionType or "PING"))
+    local safePay  = string.gsub(tostring(payload or ""), "[\r\n]", "")
+    Net.SendImmediate("WHISPER", string.format("PVP:ACT:%s:%d:%s:%s", m.matchId, m.outSeq, safeType, safePay), m.peerTarget)
+    return true
+end
+
+function PvP:ForfeitMatch()
+    local m = state.match
+    if not m then return end
+    Net.SendImmediate("WHISPER", "PVP:FORFEIT:" .. m.matchId, m.peerTarget)
+    self:ConcludeMatch(false, false, "Forfeit")
+end
+
+function PvP:RequestMutualCancel()
+    local m = state.match
+    if not m then return end
+    if m.incomingDrawOffer then
+        self:RespondMutualCancel(true)
+        return
+    end
+    m.outgoingDrawOffer = true
+    Net.SendImmediate("WHISPER", "PVP:DRAW_REQ:" .. m.matchId, m.peerTarget)
+    DEFAULT_CHAT_FRAME:AddMessage("|cff9d4edd[VoidCasino PvP]|r Sent mutual cancel & refund request to " .. m.peerDisplay .. ".")
+    self:RefreshUI()
+end
+
+function PvP:RespondMutualCancel(accept)
+    local m = state.match
+    if not m then return end
+    m.incomingDrawOffer = false
+    if accept then
+        Net.SendImmediate("WHISPER", "PVP:DRAW_ACK:" .. m.matchId, m.peerTarget)
+        self:ConcludeMatch(false, true, "Mutual Cancel")
+    else
+        Net.SendImmediate("WHISPER", "PVP:DRAW_NO:" .. m.matchId, m.peerTarget)
+        self:RefreshUI()
+    end
+end
+
+-- ============================================================================
+-- Challenge & Open Table Actions
+-- ============================================================================
+local function ParseWagerForMode(modeId, rawWager)
+    local mod = GetModeInfo(modeId)
+    if not mod then return nil, nil, "Unknown PvP mode" end
+    if mod.isPlaceholder then
+        return 0, true, nil
+    end
+    local val = math.floor((tonumber(rawWager) or 0) * 100 + 1e-6) / 100
+    if val < 0.01 then
+        return nil, nil, "Minimum wager is 0.01 C"
+    end
+    if ((ns.db and ns.db.credits or 0) + 1e-6) < val then
+        return nil, nil, "Insufficient credits"
+    end
+    return val, false, nil
+end
+
+function PvP:SendDirectChallenge(targetRaw, modeId, rawWager)
+    if self:IsBusy() then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Finish your active match first.")
+        return
+    end
+    if state.outgoing then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Cancel your pending outgoing challenge first.")
+        return
+    end
+
+    local target = string.match(tostring(targetRaw or ""), "^%s*(.-)%s*$") or ""
+    if target == "" then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Enter an opponent name or click Target.")
+        return
+    end
+    if ns.IsSelfSender and ns.IsSelfSender(target) then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r You cannot challenge yourself.")
+        return
+    end
+
+    local wager, isDemo, err = ParseWagerForMode(modeId, rawWager)
+    if err then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r " .. err)
+        return
+    end
+
+    local matchId = NextUniqueId("C")
+    local wagerCents = math.floor(wager * 100 + 0.5)
+    local myDisplay = Net.SanitizeToken(ns.GetMyFormattedName())
+    local targetDisp = ns.FormatPlayerName(target)
+
+    state.outgoing = {
+        matchId     = matchId,
+        modeId      = modeId,
+        wager       = wager,
+        isDemo      = isDemo,
+        peerTarget  = target,
+        peerDisplay = targetDisp,
+        expiresAt   = GetTime() + CFG.OUTGOING_TTL,
+        isOpenTake  = false,
+    }
+
+    local pkt = string.format("PVP:CHAL:%s:%s:%d:%d:%s", matchId, modeId, wagerCents, isDemo and 1 or 0, myDisplay)
+    Net.SendImmediate("WHISPER", pkt, target)
+    DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff9d4edd[VoidCasino PvP]|r Challenged |cffffffff%s|r (%s).", targetDisp, FormatWagerText(wager, isDemo)))
+    self:RefreshUI()
+end
+
+function PvP:CancelOutgoing()
+    if not state.outgoing then return end
+    local out = state.outgoing
+    state.outgoing = nil
+    Net.SendImmediate("WHISPER", "PVP:CANCEL:" .. out.matchId, out.peerTarget)
+    self:RefreshUI()
+end
+
+function PvP:AcceptIncoming(matchId)
+    local inv = state.incoming[matchId]
+    if not inv then return end
+    if self:IsBusy() then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Finish your active match before accepting another.")
+        return
+    end
+    if not inv.isDemo and inv.wager > 0 and ((ns.db and ns.db.credits or 0) + 1e-6) < inv.wager then
+        DEFAULT_CHAT_FRAME:AddMessage(string.format("|cffe63946[VoidCasino PvP]|r Need %.2f C to accept.", inv.wager))
+        return
+    end
+
+    state.incoming[matchId] = nil
+    if ns.UpdatePvPBadge then ns.UpdatePvPBadge(self:GetIncomingCount()) end
+    RefreshToast()
+
+    local wagerCents = math.floor(inv.wager * 100 + 0.5)
+    local myDisplay = Net.SanitizeToken(ns.GetMyFormattedName())
+    local pkt = string.format("PVP:ACCEPT:%s:%s:%d:%d:%s", inv.matchId, inv.modeId, wagerCents, inv.isDemo and 1 or 0, myDisplay)
+    Net.SendImmediate("WHISPER", pkt, inv.peerTarget)
+
+    local m = CreateMatchState(inv.matchId, inv.modeId, inv.wager, inv.isDemo, inv.peerTarget, inv.peerDisplay, false)
+    EnterCommitPhase(m)
+end
+
+function PvP:DeclineIncoming(matchId)
+    local inv = state.incoming[matchId]
+    if not inv then return end
+    state.incoming[matchId] = nil
+    Net.SendImmediate("WHISPER", string.format("PVP:DECLINE:%s:DECLINED", inv.matchId), inv.peerTarget)
+    if ns.UpdatePvPBadge then ns.UpdatePvPBadge(self:GetIncomingCount()) end
+    RefreshToast()
+    self:RefreshUI()
+end
+
+function PvP:PostOpenTable(channel, modeId, rawWager)
+    if self:IsBusy() then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Finish your active match first.")
+        return
+    end
+    if state.hostedOffer then
+        self:CancelOpenTable()
+        return
+    end
+    if not Net.CanSend(channel) then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Not in a valid " .. tostring(channel) .. " to post an open table.")
+        return
+    end
+
+    local wager, isDemo, err = ParseWagerForMode(modeId, rawWager)
+    if err then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r " .. err)
+        return
+    end
+
+    local now = GetTime()
+    local offerId = NextUniqueId("T")
+    state.hostedOffer = {
+        offerId       = offerId,
+        modeId        = modeId,
+        wager         = wager,
+        isDemo        = isDemo,
+        channel       = channel,
+        lastBroadcast = now,
+        expiresAt     = now + CFG.OPEN_TABLE_TTL,
+    }
+
+    local wagerCents = math.floor(wager * 100 + 0.5)
+    local myDisplay = Net.SanitizeToken(ns.GetMyFormattedName())
+    local pkt = string.format("PVP:OPEN:%s:%s:%d:%d:%s", offerId, modeId, wagerCents, isDemo and 1 or 0, myDisplay)
+    Net.SendImmediate(channel, pkt)
+    self:RefreshUI()
+end
+
+function PvP:CancelOpenTable()
+    if not state.hostedOffer then return end
+    local offer = state.hostedOffer
+    state.hostedOffer = nil
+    Net.SendImmediate(offer.channel, "PVP:CLOSE:" .. offer.offerId)
+    self:RefreshUI()
+end
+
+function PvP:JoinOpenTable(offerId)
+    local offer = state.openTables[offerId]
+    if not offer then return end
+    if self:IsBusy() or state.outgoing then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Finish or cancel your current match/request first.")
+        return
+    end
+    if not offer.isDemo and offer.wager > 0 and ((ns.db and ns.db.credits or 0) + 1e-6) < offer.wager then
+        DEFAULT_CHAT_FRAME:AddMessage(string.format("|cffe63946[VoidCasino PvP]|r Need %.2f C to join this table.", offer.wager))
+        return
+    end
+
+    local myDisplay = Net.SanitizeToken(ns.GetMyFormattedName())
+    state.outgoing = {
+        matchId     = offer.offerId,
+        modeId      = offer.modeId,
+        wager       = offer.wager,
+        isDemo      = offer.isDemo,
+        peerTarget  = offer.hostTarget,
+        peerDisplay = offer.hostDisplay,
+        expiresAt   = GetTime() + 15,
+        isOpenTake  = true,
+    }
+    Net.SendImmediate("WHISPER", string.format("PVP:TAKE:%s:%s", offer.offerId, myDisplay), offer.hostTarget)
+    self:RefreshUI()
+end
+
+-- ============================================================================
+-- Incoming Wire Packet Router
+-- ============================================================================
+local function HandlePvPPacket(message, channel, sender, strippedSender)
+    if string.sub(message, 1, 4) ~= "PVP:" then return end
+    local rest = string.sub(message, 5)
+    local cmd, body = string.match(rest, "^([^:]+):?(.*)$")
+    if not cmd then return end
+
+    local now = GetTime()
+
+    if cmd == "OPEN" then
+        local offerId, modeId, centsStr, demoStr, dispRaw = string.match(body, "^([^:]+):([^:]+):(%d+):(%d+):(.*)$")
+        if not offerId or not GetModeInfo(modeId) then return end
+        local wager = (tonumber(centsStr) or 0) / 100
+        local isDemo = (demoStr == "1") or (GetModeInfo(modeId).isPlaceholder and true or false)
+        if isDemo then wager = 0 end
+        local hostDisp = (dispRaw and dispRaw ~= "") and ns.FormatPlayerName(dispRaw) or ns.FormatPlayerName(strippedSender)
+        state.openTables[offerId] = {
+            offerId     = offerId,
+            modeId      = modeId,
+            wager       = wager,
+            isDemo      = isDemo,
+            channel     = channel,
+            hostTarget  = sender,
+            hostDisplay = hostDisp,
+            expiresAt   = now + CFG.OPEN_TABLE_TTL,
+        }
+        PvP:RefreshUI()
+
+    elseif cmd == "CLOSE" then
+        local offerId = string.match(body, "^([^:]+)$")
+        if offerId and state.openTables[offerId] then
+            state.openTables[offerId] = nil
+            PvP:RefreshUI()
+        end
+
+    elseif cmd == "TAKE" then
+        local offerId, dispRaw = string.match(body, "^([^:]+):?(.*)$")
+        local host = state.hostedOffer
+        if not host or host.offerId ~= offerId or PvP:IsBusy() then
+            Net.SendImmediate("WHISPER", string.format("PVP:DECLINE:%s:BUSY", tostring(offerId or "")), sender)
+            return
+        end
+        if not host.isDemo and host.wager > 0 and ((ns.db and ns.db.credits or 0) + 1e-6) < host.wager then
+            Net.SendImmediate("WHISPER", string.format("PVP:DECLINE:%s:NO_CREDITS", offerId), sender)
+            PvP:CancelOpenTable()
+            return
+        end
+        local peerDisp = (dispRaw and dispRaw ~= "") and ns.FormatPlayerName(dispRaw) or ns.FormatPlayerName(strippedSender)
+        local wagerCents = math.floor(host.wager * 100 + 0.5)
+        local myDisplay = Net.SanitizeToken(ns.GetMyFormattedName())
+        Net.SendImmediate("WHISPER", string.format("PVP:ACCEPT:%s:%s:%d:%d:%s", host.offerId, host.modeId, wagerCents, host.isDemo and 1 or 0, myDisplay), sender)
+        local m = CreateMatchState(host.offerId, host.modeId, host.wager, host.isDemo, sender, peerDisp, true)
+        EnterCommitPhase(m)
+
+    elseif cmd == "CHAL" then
+        local matchId, modeId, centsStr, demoStr, dispRaw = string.match(body, "^([^:]+):([^:]+):(%d+):(%d+):(.*)$")
+        if not matchId or not GetModeInfo(modeId) then return end
+        if state.incoming[matchId] then return end
+        local wager = (tonumber(centsStr) or 0) / 100
+        local isDemo = (demoStr == "1") or (GetModeInfo(modeId).isPlaceholder and true or false)
+        if isDemo then wager = 0 end
+        local peerDisp = (dispRaw and dispRaw ~= "") and ns.FormatPlayerName(dispRaw) or ns.FormatPlayerName(strippedSender)
+        local inv = {
+            matchId     = matchId,
+            modeId      = modeId,
+            wager       = wager,
+            isDemo      = isDemo,
+            peerTarget  = sender,
+            peerDisplay = peerDisp,
+            expiresAt   = now + CFG.CHALLENGE_TTL,
+        }
+        state.incoming[matchId] = inv
+        NotifyIncomingChallenge(inv)
+        PvP:RefreshUI()
+
+    elseif cmd == "ACCEPT" then
+        local matchId, modeId, centsStr, demoStr, dispRaw = string.match(body, "^([^:]+):([^:]+):(%d+):(%d+):(.*)$")
+        local out = state.outgoing
+        if not out or out.matchId ~= matchId then return end
+        if PvP:IsBusy() then
+            Net.SendImmediate("WHISPER", "PVP:CANCEL:" .. matchId, sender)
+            state.outgoing = nil
+            return
+        end
+        local peerDisp = (dispRaw and dispRaw ~= "") and ns.FormatPlayerName(dispRaw) or out.peerDisplay
+        local m = CreateMatchState(matchId, out.modeId, out.wager, out.isDemo, sender, peerDisp, not out.isOpenTake)
+        state.openTables[matchId] = nil
+        EnterCommitPhase(m)
+
+    elseif cmd == "DECLINE" or cmd == "CANCEL" then
+        local matchId, reason = string.match(body, "^([^:]+):?(.*)$")
+        if state.outgoing and state.outgoing.matchId == matchId then
+            local disp = state.outgoing.peerDisplay
+            state.outgoing = nil
+            state.openTables[matchId] = nil
+            DEFAULT_CHAT_FRAME:AddMessage(string.format("|cffe63946[VoidCasino PvP]|r %s declined/unavailable (%s).", disp, reason ~= "" and reason or "Declined"))
+            PvP:RefreshUI()
+        elseif state.incoming[matchId] then
+            state.incoming[matchId] = nil
+            if ns.UpdatePvPBadge then ns.UpdatePvPBadge(PvP:GetIncomingCount()) end
+            RefreshToast()
+            PvP:RefreshUI()
+        elseif state.match and state.match.matchId == matchId and state.match.phase ~= "ACTIVE" then
+            AbortMatch("Opponent cancelled before match start.", true)
+        end
+
+    elseif cmd == "COMMIT" then
+        local matchId, commitHash = string.match(body, "^([^:]+):([%x]+)$")
+        local m = state.match
+        if not m or m.matchId ~= matchId then return end
+        m.oppCommit = commitHash
+        m.lastPeerTime = now
+        TryAdvanceHandshake()
+
+    elseif cmd == "REVEAL" then
+        local matchId, oppSeed = string.match(body, "^([^:]+):(.+)$")
+        local m = state.match
+        if not m or m.matchId ~= matchId then return end
+        m.oppSeed = oppSeed
+        m.lastPeerTime = now
+        TryAdvanceHandshake()
+
+    elseif cmd == "ACT" then
+        local matchId, seqStr, actionType, payload = string.match(body, "^([^:]+):(%d+):([^:]+):?(.*)$")
+        local m = state.match
+        local seq = tonumber(seqStr)
+        if not m or m.matchId ~= matchId or m.phase ~= "ACTIVE" or not seq then return end
+        if seq <= m.inSeq then return end
+        m.inSeq = seq
+        m.lastPeerTime = now
+        local mod = GetModeInfo(m.modeId)
+        if mod and mod.OnAction then
+            mod:OnAction(m, actionType, payload)
+        end
+        PvP:RefreshUI()
+
+    elseif cmd == "PING" then
+        local matchId = string.match(body, "^([^:]+)$")
+        local m = state.match
+        if not m or m.matchId ~= matchId then return end
+        m.lastPeerTime = now
+        Net.SendImmediate("WHISPER", "PVP:PONG:" .. m.matchId, m.peerTarget)
+        PvP:RefreshUI()
+
+    elseif cmd == "PONG" then
+        local matchId = string.match(body, "^([^:]+)$")
+        local m = state.match
+        if not m or m.matchId ~= matchId then return end
+        m.lastPeerTime = now
+        PvP:RefreshUI()
+
+    elseif cmd == "FORFEIT" then
+        local matchId = string.match(body, "^([^:]+)$")
+        local m = state.match
+        if not m or m.matchId ~= matchId then return end
+        PvP:ConcludeMatch(true, false, "Opponent Forfeited")
+
+    elseif cmd == "DRAW_REQ" then
+        local matchId = string.match(body, "^([^:]+)$")
+        local m = state.match
+        if not m or m.matchId ~= matchId then return end
+        m.lastPeerTime = now
+        if m.outgoingDrawOffer then
+            Net.SendImmediate("WHISPER", "PVP:DRAW_ACK:" .. m.matchId, m.peerTarget)
+            PvP:ConcludeMatch(false, true, "Mutual Cancel")
+        else
+            m.incomingDrawOffer = true
+            DEFAULT_CHAT_FRAME:AddMessage("|cff9d4edd[VoidCasino PvP]|r " .. m.peerDisplay .. " offered Mutual Cancel & Refund.")
+            PvP:RefreshUI()
+        end
+
+    elseif cmd == "DRAW_ACK" then
+        local matchId = string.match(body, "^([^:]+)$")
+        local m = state.match
+        if not m or m.matchId ~= matchId then return end
+        PvP:ConcludeMatch(false, true, "Mutual Cancel")
+
+    elseif cmd == "DRAW_NO" then
+        local matchId = string.match(body, "^([^:]+)$")
+        local m = state.match
+        if not m or m.matchId ~= matchId then return end
+        m.outgoingDrawOffer = false
+        m.lastPeerTime = now
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r " .. m.peerDisplay .. " declined Mutual Cancel.")
+        PvP:RefreshUI()
+    end
+end
+
+-- ============================================================================
+-- Shared Match Shell Builder (Used by All PvP Mode Views)
+-- ============================================================================
+function PvP:BuildMatchShell(parent, modeInfo)
+    local root = CreateFrame("Frame", nil, parent)
+    root:SetAllPoints()
+    ns.StyleBox(root, COLORS.bgPanel, COLORS.border)
+
+    local header = CreateFrame("Frame", nil, root)
+    header:SetPoint("TOPLEFT", 1, -1)
+    header:SetPoint("TOPRIGHT", -1, -1)
+    header:SetHeight(50)
+    ns.StyleBox(header, COLORS.bgMain, COLORS.border)
+
+    local titleText = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    titleText:SetPoint("TOPLEFT", 12, -8)
+
+    local seedText = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    seedText:SetPoint("BOTTOMLEFT", 12, 8)
+
+    local pingText = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    pingText:SetPoint("TOPRIGHT", -12, -9)
+
+    local forfeitBtn = ns.CreateCustomButton(header, 64, 22, "Forfeit", false)
+    forfeitBtn.label:SetFontObject("GameFontHighlightSmall")
+    forfeitBtn:SetPoint("BOTTOMRIGHT", -10, 6)
+    forfeitBtn:SetScript("OnClick", function() PvP:ForfeitMatch() end)
+
+    local cancelBtn = ns.CreateCustomButton(header, 88, 22, "Offer Cancel", false)
+    cancelBtn.label:SetFontObject("GameFontHighlightSmall")
+    cancelBtn:SetPoint("RIGHT", forfeitBtn, "LEFT", -6, 0)
+    cancelBtn:SetScript("OnClick", function() PvP:RequestMutualCancel() end)
+
+    local lobbyBtn = ns.CreateCustomButton(header, 108, 24, "Open PvP Lobby", true)
+    lobbyBtn.label:SetFontObject("GameFontHighlightSmall")
+    lobbyBtn:SetPoint("RIGHT", -10, 0)
+    lobbyBtn:SetScript("OnClick", function()
+        if ns.SelectPvPView then ns.SelectPvPView("LOBBY") end
+    end)
+
+    -- Mutual Cancel Offer Banner
+    local drawBanner = CreateFrame("Frame", nil, root)
+    drawBanner:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 8, -4)
+    drawBanner:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", -8, -4)
+    drawBanner:SetHeight(28)
+    ns.StyleBox(drawBanner, COLORS.goldDim, COLORS.gold)
+    drawBanner:Hide()
+
+    local drawLabel = drawBanner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    drawLabel:SetPoint("LEFT", 10, 0)
+    drawLabel:SetText("|cfff5c747Opponent offered Mutual Cancel & Refund.|r")
+
+    local keepBtn = ns.CreateCustomButton(drawBanner, 84, 20, "Keep Playing", false)
+    keepBtn.label:SetFontObject("GameFontHighlightSmall")
+    keepBtn:SetPoint("RIGHT", -6, 0)
+    keepBtn:SetScript("OnClick", function() PvP:RespondMutualCancel(false) end)
+
+    local ackBtn = ns.CreateCustomButton(drawBanner, 92, 20, "Accept Cancel", true)
+    ackBtn.label:SetFontObject("GameFontHighlightSmall")
+    ackBtn:SetPoint("RIGHT", keepBtn, "LEFT", -6, 0)
+    ackBtn:SetScript("OnClick", function() PvP:RespondMutualCancel(true) end)
+
+    local body = CreateFrame("Frame", nil, root)
+    body:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
+    body:SetPoint("BOTTOMRIGHT", -1, 1)
+
+    local shell = {
+        root   = root,
+        header = header,
+        body   = body,
+    }
+
+    function shell:Refresh()
+        local m = state.match
+        if m and m.modeId == modeInfo.id then
+            local potStr = m.isDemo and "|cfff5c747Test Mode (0.00 C)|r" or string.format("|cffd8b4fePot: %.2f C|r", (m.wager or 0) * 2)
+            titleText:SetText(string.format("|cff9d4edd%s|r  |cffffffffvs %s|r  |cff888899•|r  %s", modeInfo.label, m.peerDisplay, potStr))
+
+            if m.phase == "ACTIVE" then
+                seedText:SetText(string.format("|cff42d98fVerified Seed:|r |cffd8b4fe%s|r", m.verifiedHash or ""))
+                local age = math.max(0, math.floor(GetTime() - (m.lastPeerTime or GetTime())))
+                if age <= 15 then
+                    pingText:SetText("|cff42d98fPeer Live|r")
+                else
+                    pingText:SetText(string.format("|cfff5c747No Ping %ds/%ds|r", age, CFG.HEARTBEAT_TIMEOUT))
+                end
+            else
+                seedText:SetText("|cfff5c747Commit-Reveal Handshake in progress...|r")
+                pingText:SetText("|cff888899Syncing|r")
+            end
+
+            lobbyBtn:Hide()
+            forfeitBtn:Show()
+            cancelBtn:Show()
+            cancelBtn.label:SetText(m.outgoingDrawOffer and "Cancel Sent" or "Offer Cancel")
+            ns.SetButtonEnabled(cancelBtn, m.phase == "ACTIVE" and not m.outgoingDrawOffer)
+
+            if m.incomingDrawOffer then
+                drawBanner:Show()
+                body:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -34)
+            else
+                drawBanner:Hide()
+                body:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
+            end
+        else
+            titleText:SetText(string.format("|cff9d4edd%s|r  |cff888899— No Active Match|r", modeInfo.label))
+            seedText:SetText("|cff888899" .. (modeInfo.rulesSummary or "Challenge a friend or post an open table in the PvP Lobby.") .. "|r")
+            pingText:SetText(modeInfo.isPlaceholder and "|cfff5c747Placeholder (Test Mode)|r" or "|cff888899Standby|r")
+            forfeitBtn:Hide()
+            cancelBtn:Hide()
+            drawBanner:Hide()
+            lobbyBtn:Show()
+            body:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
+        end
+    end
+
+    ui.shells[modeInfo.id] = shell
+    shell:Refresh()
+    return shell
+end
+
+-- ============================================================================
+-- PvP Lobby Builder (796x340) & UI Refresh
+-- ============================================================================
+local function SelectLobbyMode(modeId)
+    state.selectedMode = modeId
+    PvP:RefreshUI()
+end
+
+local function SelectOpenChannel(chan)
+    state.openChannel = chan
+    PvP:RefreshUI()
+end
+
+function PvP:RefreshUI()
+    for _, shell in pairs(ui.shells) do
+        shell:Refresh()
+    end
+    for _, info in ipairs(ns.PvPOrder) do
+        local mod = ns.PvPModes[info.id]
+        if mod and mod.Refresh then mod:Refresh() end
+    end
+
+    if not ui.lobby or not ui.lobby:IsShown() then return end
+
+    -- Personal PvP Stats
+    local stats = (ns.db and ns.db.pvpStats) or { wins = 0, losses = 0, draws = 0, netProfit = 0, streak = 0 }
+    local net = stats.netProfit or 0
+    local netCol = (net >= 0) and "|cff42d98f+" or "|cffe63946"
+    ui.statsText:SetText(string.format("PvP: |cffffffff%dW-%dL-%dD|r  %s%.2f C|r  |cff888899Streak:%d|r",
+        stats.wins or 0, stats.losses or 0, stats.draws or 0, netCol, net, stats.streak or 0))
+
+    -- Mode Selector Highlights
+    for id, btn in pairs(ui.modeBtns) do
+        local sel = (id == state.selectedMode)
+        btn.isPrimary = sel
+        btn.customCol = sel and COLORS.purpleBtn or COLORS.bgInput
+        ns.StyleBox(btn, btn.customCol, sel and COLORS.purpleBright or COLORS.border)
+    end
+
+    -- Wager vs Safe Handshake Test Mode
+    local selMod = GetModeInfo(state.selectedMode)
+    local isTest = selMod and selMod.isPlaceholder
+    if isTest then
+        ui.wagerTitle:SetText("|cfff5c747Test Mode: 0.00 C Locked (Safe Handshake)|r")
+        ui.wagerInput:SetText("0.00")
+        ui.wagerInput:EnableMouse(false)
+        ui.wagerInput:SetAlpha(0.5)
+        ns.SetButtonEnabled(ui.wagerHalf, false)
+        ns.SetButtonEnabled(ui.wager2x, false)
+        ns.SetButtonEnabled(ui.wagerMax, false)
+    else
+        ui.wagerTitle:SetText("|cff888899Wager (Credits):|r")
+        ui.wagerInput:EnableMouse(true)
+        ui.wagerInput:SetAlpha(1.0)
+        ns.SetButtonEnabled(ui.wagerHalf, true)
+        ns.SetButtonEnabled(ui.wager2x, true)
+        ns.SetButtonEnabled(ui.wagerMax, true)
+    end
+
+    -- Channel Buttons
+    for ch, btn in pairs(ui.chanBtns) do
+        local sel = (ch == state.openChannel)
+        btn.isPrimary = sel
+        btn.customCol = sel and COLORS.purpleBtn or COLORS.bgInput
+        ns.StyleBox(btn, btn.customCol, sel and COLORS.purpleBright or COLORS.border)
+    end
+
+    local busy = self:IsBusy()
+    ns.SetButtonEnabled(ui.chalBtn, not busy and not state.outgoing)
+    if state.hostedOffer then
+        ui.postBtn.label:SetText("Cancel Open Table")
+        ui.postBtn.isPrimary = false
+        ui.postBtn.customCol = COLORS.crashRedDim
+        ns.StyleBox(ui.postBtn, COLORS.crashRedDim, COLORS.crashRed)
+        ns.SetButtonEnabled(ui.postBtn, true)
+    else
+        ui.postBtn.label:SetText("Post Open Table")
+        ui.postBtn.isPrimary = true
+        ui.postBtn.customCol = COLORS.purpleBtn
+        ns.StyleBox(ui.postBtn, COLORS.purpleBtn, COLORS.purpleBright)
+        ns.SetButtonEnabled(ui.postBtn, not busy)
+    end
+
+    -- Alert Mode Indicator
+    local notifyMode = ns.Settings and ns.Settings.GetPvPNotifyMode() or "TOAST"
+    if notifyMode == "TOAST" then
+        ui.notifyInfo:SetText("|cff888899Alerts:|r |cffd8b4fePopup Toast|r")
+    else
+        ui.notifyInfo:SetText("|cff888899Alerts:|r |cfff5c747Chat Only|r")
+    end
+
+    -- Incoming Direct Challenges List (Top 3)
+    local now = GetTime()
+    local incList = {}
+    for _, inv in pairs(state.incoming) do
+        table.insert(incList, inv)
+    end
+    table.sort(incList, function(a, b) return a.expiresAt < b.expiresAt end)
+
+    for i = 1, CFG.MAX_INCOMING do
+        local row = ui.incomingRows[i]
+        local inv = incList[i]
+        if inv then
+            local mod = GetModeInfo(inv.modeId)
+            local rem = math.max(0, math.ceil(inv.expiresAt - now))
+            row.matchId = inv.matchId
+            row.left:SetText(string.format("|cffffffff%s|r  |cff9d4edd[%s]|r", inv.peerDisplay, mod and mod.tag or inv.modeId))
+            row.mid:SetText(string.format("%s  |cff888899(%ds)|r", FormatWagerText(inv.wager, inv.isDemo), rem))
+            ns.SetButtonEnabled(row.acceptBtn, not busy)
+            row:Show()
+        else
+            row.matchId = nil
+            row:Hide()
+        end
+    end
+
+    -- Open Tables List (Top 5)
+    local openList = {}
+    for _, tbl in pairs(state.openTables) do
+        table.insert(openList, tbl)
+    end
+    table.sort(openList, function(a, b) return a.expiresAt > b.expiresAt end)
+
+    for i = 1, CFG.MAX_OPEN_TABLES do
+        local row = ui.openRows[i]
+        local tbl = openList[i]
+        if tbl then
+            local mod = GetModeInfo(tbl.modeId)
+            local chTag = (tbl.channel == "GUILD") and "G" or ((tbl.channel == "RAID") and "R" or "P")
+            row.offerId = tbl.offerId
+            row.left:SetText(string.format("|cff9d4edd[%s]|r |cffffffff%s|r  |cffd8b4fe%s|r", chTag, tbl.hostDisplay, mod and mod.label or tbl.modeId))
+            row.mid:SetText(FormatWagerText(tbl.wager, tbl.isDemo))
+            ns.SetButtonEnabled(row.joinBtn, not busy and not state.outgoing)
+            row:Show()
+        else
+            row.offerId = nil
+            row:Hide()
+        end
+    end
+
+    -- Bottom Status Strip
+    if state.match then
+        local mod = GetModeInfo(state.match.modeId)
+        ui.statusText:SetText(string.format("|cff42d98fActive Match:|r %s vs %s (%s)",
+            mod and mod.label or state.match.modeId, state.match.peerDisplay, state.match.phase))
+        ui.statusActBtn.label:SetText("Open Match")
+        ui.statusActBtn:Show()
+    elseif state.outgoing then
+        local rem = math.max(0, math.ceil(state.outgoing.expiresAt - now))
+        ui.statusText:SetText(string.format("|cfff5c747Waiting on %s (%ds)...|r", state.outgoing.peerDisplay, rem))
+        ui.statusActBtn.label:SetText("Cancel")
+        ui.statusActBtn:Show()
+    elseif state.hostedOffer then
+        local mod = GetModeInfo(state.hostedOffer.modeId)
+        ui.statusText:SetText(string.format("|cffd8b4feHosting Open Table:|r %s on %s", mod and mod.label or state.hostedOffer.modeId, state.hostedOffer.channel))
+        ui.statusActBtn:Hide()
+    else
+        ui.statusText:SetText("|cff888899Ready — challenge a player or join an open table.|r")
+        ui.statusActBtn:Hide()
+    end
+end
+
+function PvP:BuildLobby(parent)
+    if ui.lobby then return ui.lobby end
+
+    local lobby = CreateFrame("Frame", nil, parent)
+    lobby:SetAllPoints()
+    lobby:Hide()
+    ui.lobby = lobby
+
+    -- Left Control Panel (256x340)
+    local left = CreateFrame("Frame", nil, lobby)
+    left:SetPoint("TOPLEFT", 0, 0)
+    left:SetSize(256, 340)
+    ns.StyleBox(left, COLORS.bgPanel, COLORS.border)
+
+    local statsBox = CreateFrame("Frame", nil, left)
+    statsBox:SetPoint("TOPLEFT", 8, -8)
+    statsBox:SetPoint("TOPRIGHT", -8, -8)
+    statsBox:SetHeight(24)
+    ns.StyleBox(statsBox, COLORS.bgInput, COLORS.border)
+
+    ui.statsText = statsBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    ui.statsText:SetPoint("CENTER", 0, 0)
+
+    local modeLbl = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    modeLbl:SetPoint("TOPLEFT", 10, -38)
+    modeLbl:SetText("|cff888899Game Mode:|r")
+
+    local modeCount = math.max(1, #ns.PvPOrder)
+    local mGap = 4
+    local mW = math.floor((236 - mGap * (modeCount - 1)) / modeCount)
+    for i, info in ipairs(ns.PvPOrder) do
+        local btn = ns.CreateCustomButton(left, mW, 24, info.tag, false)
+        btn.label:SetFontObject("GameFontHighlightSmall")
+        btn:SetPoint("TOPLEFT", 10 + (i - 1) * (mW + mGap), -52)
+        btn:SetScript("OnClick", function() SelectLobbyMode(info.id) end)
+        ui.modeBtns[info.id] = btn
+    end
+    if ns.PvPOrder[1] then
+        state.selectedMode = ns.PvPOrder[1].id
+    end
+
+    ui.wagerTitle = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ui.wagerTitle:SetPoint("TOPLEFT", 10, -84)
+
+    ui.wagerInput = ns.CreateEditBox(left, 108, 24, "10.00")
+    ui.wagerInput:SetPoint("TOPLEFT", 10, -98)
+
+    local function ScaleWager(mult, isMax)
+        local credits = ns.db and ns.db.credits or 0
+        if isMax then
+            ui.wagerInput:SetText(string.format("%.2f", credits))
+            return
+        end
+        local cur = tonumber(ui.wagerInput:GetText()) or 10
+        local nxt = math.max(0.01, math.min(credits, math.floor(cur * mult * 100 + 0.5) / 100))
+        ui.wagerInput:SetText(string.format("%.2f", nxt))
+    end
+
+    ui.wagerHalf = ns.CreateCustomButton(left, 38, 24, "1/2", false)
+    ui.wagerHalf.label:SetFontObject("GameFontHighlightSmall")
+    ui.wagerHalf:SetPoint("LEFT", ui.wagerInput, "RIGHT", 4, 0)
+    ui.wagerHalf:SetScript("OnClick", function() ScaleWager(0.5, false) end)
+
+    ui.wager2x = ns.CreateCustomButton(left, 38, 24, "2x", false)
+    ui.wager2x.label:SetFontObject("GameFontHighlightSmall")
+    ui.wager2x:SetPoint("LEFT", ui.wagerHalf, "RIGHT", 4, 0)
+    ui.wager2x:SetScript("OnClick", function() ScaleWager(2.0, false) end)
+
+    ui.wagerMax = ns.CreateCustomButton(left, 44, 24, "Max", false)
+    ui.wagerMax.label:SetFontObject("GameFontHighlightSmall")
+    ui.wagerMax:SetPoint("LEFT", ui.wager2x, "RIGHT", 4, 0)
+    ui.wagerMax:SetScript("OnClick", function() ScaleWager(1.0, true) end)
+
+    local oppLbl = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    oppLbl:SetPoint("TOPLEFT", 10, -132)
+    oppLbl:SetText("|cff888899Direct 1v1 Challenge (Whisper):|r")
+
+    ui.oppInput = ns.CreateEditBox(left, 168, 24, "")
+    ui.oppInput:SetPoint("TOPLEFT", 10, -146)
+
+    local targetBtn = ns.CreateCustomButton(left, 64, 24, "Target", false)
+    targetBtn.label:SetFontObject("GameFontHighlightSmall")
+    targetBtn:SetPoint("LEFT", ui.oppInput, "RIGHT", 4, 0)
+    targetBtn:SetScript("OnClick", function()
+        if UnitExists("target") and UnitIsPlayer("target") then
+            local name, realm = UnitName("target")
+            if name and not (ns.IsSelfSender and ns.IsSelfSender(name)) then
+                local full = (realm and realm ~= "") and (name .. "-" .. realm) or name
+                ui.oppInput:SetText(full)
+                return
+            end
+        end
+        DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Select another player as your target first.")
+    end)
+
+    ui.chalBtn = ns.CreateCustomButton(left, 236, 24, "Send 1v1 Challenge", true)
+    ui.chalBtn.label:SetFontObject("GameFontHighlightSmall")
+    ui.chalBtn:SetPoint("TOPLEFT", 10, -174)
+    ui.chalBtn:SetScript("OnClick", function()
+        PvP:SendDirectChallenge(ui.oppInput:GetText(), state.selectedMode, ui.wagerInput:GetText())
+    end)
+
+    local openLbl = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    openLbl:SetPoint("TOPLEFT", 10, -208)
+    openLbl:SetText("|cff888899Open Table Broadcast:|r")
+
+    local channels = { { id = "GUILD", lbl = "Guild" }, { id = "PARTY", lbl = "Party" }, { id = "RAID", lbl = "Raid" } }
+    for i, ch in ipairs(channels) do
+        local btn = ns.CreateCustomButton(left, 76, 22, ch.lbl, false)
+        btn.label:SetFontObject("GameFontHighlightSmall")
+        btn:SetPoint("TOPLEFT", 10 + (i - 1) * 80, -222)
+        btn:SetScript("OnClick", function() SelectOpenChannel(ch.id) end)
+        ui.chanBtns[ch.id] = btn
+    end
+
+    ui.postBtn = ns.CreateCustomButton(left, 236, 24, "Post Open Table", true)
+    ui.postBtn.label:SetFontObject("GameFontHighlightSmall")
+    ui.postBtn:SetPoint("TOPLEFT", 10, -248)
+    ui.postBtn:SetScript("OnClick", function()
+        PvP:PostOpenTable(state.openChannel, state.selectedMode, ui.wagerInput:GetText())
+    end)
+
+    local footerBox = CreateFrame("Frame", nil, left)
+    footerBox:SetPoint("BOTTOMLEFT", 8, 8)
+    footerBox:SetPoint("BOTTOMRIGHT", -8, 8)
+    footerBox:SetHeight(30)
+    ns.StyleBox(footerBox, COLORS.bgInput, COLORS.border)
+
+    ui.notifyInfo = footerBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ui.notifyInfo:SetPoint("LEFT", 8, 0)
+
+    local settingsShortcut = ns.CreateCustomButton(footerBox, 68, 20, "Settings", false)
+    settingsShortcut.label:SetFontObject("GameFontHighlightSmall")
+    settingsShortcut:SetPoint("RIGHT", -5, 0)
+    settingsShortcut:SetScript("OnClick", function()
+        if ns.OpenSettingsDrawer then ns.OpenSettingsDrawer() end
+    end)
+
+    -- Right Browser Panel (530x340)
+    local right = CreateFrame("Frame", nil, lobby)
+    right:SetPoint("TOPLEFT", left, "TOPRIGHT", 10, 0)
+    right:SetPoint("BOTTOMRIGHT", 0, 0)
+    ns.StyleBox(right, COLORS.bgPanel, COLORS.border)
+
+    local incTitle = right:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    incTitle:SetPoint("TOPLEFT", 12, -10)
+    incTitle:SetText("|cff9d4eddIncoming Direct Challenges|r")
+
+    for i = 1, CFG.MAX_INCOMING do
+        local row = CreateFrame("Frame", nil, right)
+        row:SetPoint("TOPLEFT", 10, -28 - (i - 1) * 38)
+        row:SetPoint("TOPRIGHT", -10, -28 - (i - 1) * 38)
+        row:SetHeight(34)
+        ns.StyleBox(row, COLORS.bgInput, COLORS.border)
+
+        row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.left:SetPoint("LEFT", 8, 0)
+
+        row.mid = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.mid:SetPoint("CENTER", -18, 0)
+
+        row.declineBtn = ns.CreateCustomButton(row, 58, 22, "Decline", false)
+        row.declineBtn.label:SetFontObject("GameFontHighlightSmall")
+        row.declineBtn:SetPoint("RIGHT", -6, 0)
+        row.declineBtn:SetScript("OnClick", function()
+            if row.matchId then PvP:DeclineIncoming(row.matchId) end
+        end)
+
+        row.acceptBtn = ns.CreateCustomButton(row, 58, 22, "Accept", true)
+        row.acceptBtn.label:SetFontObject("GameFontHighlightSmall")
+        row.acceptBtn:SetPoint("RIGHT", row.declineBtn, "LEFT", -4, 0)
+        row.acceptBtn:SetScript("OnClick", function()
+            if row.matchId then PvP:AcceptIncoming(row.matchId) end
+        end)
+
+        row:Hide()
+        ui.incomingRows[i] = row
+    end
+
+    local openTitle = right:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    openTitle:SetPoint("TOPLEFT", 12, -148)
+    openTitle:SetText("|cff9d4eddOpen Tables (Guild / Party / Raid)|r")
+
+    for i = 1, CFG.MAX_OPEN_TABLES do
+        local row = CreateFrame("Frame", nil, right)
+        row:SetPoint("TOPLEFT", 10, -166 - (i - 1) * 28)
+        row:SetPoint("TOPRIGHT", -10, -166 - (i - 1) * 28)
+        row:SetHeight(25)
+        ns.StyleBox(row, COLORS.bgInput, COLORS.border)
+
+        row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.left:SetPoint("LEFT", 8, 0)
+
+        row.mid = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.mid:SetPoint("RIGHT", -68, 0)
+
+        row.joinBtn = ns.CreateCustomButton(row, 52, 19, "Join", true)
+        row.joinBtn.label:SetFontObject("GameFontHighlightSmall")
+        row.joinBtn:SetPoint("RIGHT", -5, 0)
+        row.joinBtn:SetScript("OnClick", function()
+            if row.offerId then PvP:JoinOpenTable(row.offerId) end
+        end)
+
+        row:Hide()
+        ui.openRows[i] = row
+    end
+
+    local statusBar = CreateFrame("Frame", nil, right)
+    statusBar:SetPoint("BOTTOMLEFT", 10, 8)
+    statusBar:SetPoint("BOTTOMRIGHT", -10, 8)
+    statusBar:SetHeight(26)
+    ns.StyleBox(statusBar, COLORS.bgInput, COLORS.border)
+
+    ui.statusText = statusBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    ui.statusText:SetPoint("LEFT", 10, 0)
+
+    ui.statusActBtn = ns.CreateCustomButton(statusBar, 82, 20, "Cancel", false)
+    ui.statusActBtn.label:SetFontObject("GameFontHighlightSmall")
+    ui.statusActBtn:SetPoint("RIGHT", -5, 0)
+    ui.statusActBtn:SetScript("OnClick", function()
+        if state.match then
+            if ns.SelectPvPView then ns.SelectPvPView(state.match.modeId) end
+        elseif state.outgoing then
+            PvP:CancelOutgoing()
+        end
+    end)
+
+    lobby:SetScript("OnShow", function() PvP:RefreshUI() end)
+    self:RefreshUI()
+    return lobby
+end
+
+-- ============================================================================
+-- Initialization & 0.5s Maintenance Ticker
+-- ============================================================================
+function PvP:OnGroupRosterUpdate()
+    if state.hostedOffer and not Net.CanSend(state.hostedOffer.channel) then
+        state.hostedOffer = nil
+        self:RefreshUI()
+    end
+end
+
+function PvP:Init()
+    if state.initialized then return end
+    state.initialized = true
+
+    Net.RegisterHandler("PVP", HandlePvPPacket)
+
+    local ticker = CreateFrame("Frame", "VoidCasinoPvPFrame", UIParent)
+    ticker:SetScript("OnUpdate", function(self, elapsed)
+        state.tickAccum = state.tickAccum + elapsed
+        if state.tickAccum < CFG.TICK_CADENCE then return end
+        state.tickAccum = 0
+
+        local now = GetTime()
+        local changed = false
+
+        -- Expire incoming challenges
+        for id, inv in pairs(state.incoming) do
+            if now >= inv.expiresAt then
+                state.incoming[id] = nil
+                changed = true
+            end
+        end
+        if changed and ns.UpdatePvPBadge then
+            ns.UpdatePvPBadge(PvP:GetIncomingCount())
+        end
+
+        -- Expire outgoing challenge
+        if state.outgoing and now >= state.outgoing.expiresAt then
+            DEFAULT_CHAT_FRAME:AddMessage("|cff888899[VoidCasino PvP]|r Challenge to " .. state.outgoing.peerDisplay .. " expired.")
+            state.outgoing = nil
+            changed = true
+        end
+
+        -- Expire remote open tables
+        for id, tbl in pairs(state.openTables) do
+            if now >= tbl.expiresAt then
+                state.openTables[id] = nil
+                changed = true
+            end
+        end
+
+        -- Rebroadcast or expire local open table
+        if state.hostedOffer then
+            local host = state.hostedOffer
+            if now >= host.expiresAt then
+                PvP:CancelOpenTable()
+                changed = true
+            elseif (now - host.lastBroadcast) >= CFG.OPEN_REBROADCAST_INTERVAL then
+                host.lastBroadcast = now
+                local wagerCents = math.floor(host.wager * 100 + 0.5)
+                local myDisplay = Net.SanitizeToken(ns.GetMyFormattedName())
+                Net.SendImmediate(host.channel, string.format("PVP:OPEN:%s:%s:%d:%d:%s",
+                    host.offerId, host.modeId, wagerCents, host.isDemo and 1 or 0, myDisplay))
+            end
+        end
+
+        -- Active match handshake timeout & heartbeat
+        local m = state.match
+        if m then
+            if m.phase == "HANDSHAKE_COMMIT" or m.phase == "HANDSHAKE_REVEAL" then
+                if (now - m.phaseStartedAt) >= CFG.HANDSHAKE_TIMEOUT then
+                    AbortMatch("Handshake timed out. Escrow refunded.", true)
+                    return
+                end
+            elseif m.phase == "ACTIVE" then
+                if (now - m.lastPingSent) >= CFG.HEARTBEAT_INTERVAL then
+                    m.lastPingSent = now
+                    Net.SendImmediate("WHISPER", "PVP:PING:" .. m.matchId, m.peerTarget)
+                end
+                if (now - m.lastPeerTime) >= CFG.HEARTBEAT_TIMEOUT then
+                    PvP:ConcludeMatch(true, false, "Opponent Disconnected / Timeout")
+                    return
+                end
+            end
+        end
+
+        RefreshToast()
+        if changed or (ui.lobby and ui.lobby:IsShown()) or m then
+            PvP:RefreshUI()
+        end
+    end)
+end

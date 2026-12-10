@@ -1,27 +1,23 @@
 -- ============================================================================
--- VoidCasino - Leaderboard.lua
+-- VoidCasino - Systems/Leaderboard.lua
 -- Account-Wide Persistent Guild Leaderboards & Self-Correcting Gossip Sync
+-- Uses Core/Net.lua for Paced Guild Transport & Chunking
 -- ============================================================================
 
 local ADDON_NAME, ns = ...
+local Net = ns.Net
 
 -- Sync & Validation Constants (Pure Lua 5.1 / Interface 16001)
 local SYNC_TOP_N        = 5
 local LIVE_RECENT_EXTRA = 3
 local FEED_SYNC_N       = 12
 local MAX_FEED_ENTRIES  = 30
-local MAX_PACKET_LEN    = 230
-local CHUNK_SLICE_LEN   = 205
-local SEND_INTERVAL     = 0.25
 local BOARD_COOLDOWN    = 4.0
 local DIGEST_COOLDOWN   = 3.0
-local CHUNK_TIMEOUT     = 15.0
 
 local MAX_SANE_CREDITS  = 1e12
 local MAX_SANE_MULT     = 1e6
 local MAX_FUTURE_SKEW   = 86400
-
-local B36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 local BOARD_CODES = { "L", "P", "C", "B", "R", "K", "H", "F" }
 
@@ -49,57 +45,17 @@ local sentRoundHashes       = {}
 local activeGuildName       = ""
 local activeBucket          = nil
 
-local outboundQueue         = {}
 local pendingReplies        = {}
-local chunkBuffers          = {}
 local lastSentBoardTime     = {}
 local lastObservedBoardTime = {}
 
 local lastSyncRequestTime   = 0
 local lastSyncReplyTime     = 0
 local lastDigestReplyTime   = 0
-local outboundChunkId       = 0
-local sendElapsed           = 0
-local cleanupElapsed        = 0
 
 -- ============================================================================
--- Pure Lua 5.1 Hashing, Base-36 Codec & Input Sanity Helpers
+-- Input Sanity Helpers
 -- ============================================================================
-local function HashString32(str)
-    local h = 2166136261
-    local len = string.len(str or "")
-    for i = 1, len do
-        h = (h * 131 + string.byte(str, i)) % 4294967291
-    end
-    return string.format("%08x", h)
-end
-
-local function EncodeB36(n)
-    local val = math.floor(tonumber(n) or 0)
-    if val ~= val or val == math.huge or val <= 0 then
-        return "0"
-    end
-    local digits = {}
-    while val > 0 do
-        local rem = val % 36
-        table.insert(digits, string.sub(B36_CHARS, rem + 1, rem + 1))
-        val = math.floor(val / 36)
-    end
-    local out = {}
-    for i = #digits, 1, -1 do
-        table.insert(out, digits[i])
-    end
-    return table.concat(out)
-end
-
-local function DecodeB36(s)
-    if type(s) ~= "string" or s == "" then return nil end
-    if not string.match(s, "^[0-9a-zA-Z]+$") then return nil end
-    local v = tonumber(s, 36)
-    if not v or v ~= v or v == math.huge or v < 0 then return nil end
-    return math.floor(v)
-end
-
 local function ToCents(num)
     local n = tonumber(num) or 0
     if n ~= n or n == math.huge or n < 0 then return 0 end
@@ -126,8 +82,7 @@ end
 
 local function SanitizeWireName(raw)
     if type(raw) ~= "string" then return nil end
-    local cleaned = string.gsub(raw, "[:;,\r\n|]", "")
-    cleaned = string.match(cleaned, "^%s*(.-)%s*$") or ""
+    local cleaned = Net.SanitizeToken(raw)
     if cleaned == "" then return nil end
     return ns.FormatPlayerName(cleaned)
 end
@@ -138,7 +93,7 @@ local function SanitizeHashToken(raw, fallbackStr)
         cleaned = string.gsub(raw, "[^%w]", "")
     end
     if cleaned == "" then
-        cleaned = HashString32(fallbackStr or "")
+        cleaned = Net.HashString32(fallbackStr or "")
     end
     return string.sub(cleaned, 1, 16)
 end
@@ -290,7 +245,6 @@ local function MergeLiveEntry(records, displayKey, liveVal, ts, seq)
     elseif IsNewerLiveStamp(oldTs, oldSeq, stampTs, stampSeq) then
         return "LOCAL_NEWER"
     elseif newCents ~= oldCents then
-        -- Same timestamp & sequence (e.g., legacy ts=0, seq=0 sync); accept change
         if oldTs == 0 and oldSeq == 0 then
             records.LIVE[cleanKey] = { val = roundedVal, ts = 0, seq = 0 }
             return "UPDATED"
@@ -466,7 +420,7 @@ local function MigrateLegacyCharacterRecords(db, bucket, currentGuild)
                     mult   = win.mult,
                     profit = win.profit,
                     ts     = win.ts or 0,
-                    hash   = win.hash or HashString32("legacy:" .. idx .. ":" .. tostring(win.player) .. ":" .. tostring(win.profit)),
+                    hash   = win.hash or Net.HashString32("legacy:" .. idx .. ":" .. tostring(win.player) .. ":" .. tostring(win.profit)),
                 })
             end
         end
@@ -650,7 +604,7 @@ local function ComputeBoardHash(boardCode)
     local limit   = (boardCode == "F") and FEED_SYNC_N or SYNC_TOP_N
     local items   = GetSortedBoardTop(records, feed, boardCode, limit)
     if #items == 0 then
-        return HashString32("EMPTY:" .. boardCode)
+        return Net.HashString32("EMPTY:" .. boardCode)
     end
 
     local parts = {}
@@ -672,7 +626,7 @@ local function ComputeBoardHash(boardCode)
             table.insert(parts, item.name .. "," .. ToCents(item.mult) .. "," .. ToCents(item.payout))
         end
     end
-    return HashString32(table.concat(parts, ";"))
+    return Net.HashString32(table.concat(parts, ";"))
 end
 
 local function IsBoardNonEmpty(boardCode)
@@ -708,10 +662,9 @@ local function SerializeBoardPayload(boardCode, extraLiveNames)
         for _, item in ipairs(top) do
             included[item.name] = item
             table.insert(entries, string.format("%s,%s,%s,%s",
-                item.name, EncodeB36(ToCents(item.val)), EncodeB36(item.ts or 0), EncodeB36(item.seq or 0)))
+                item.name, Net.EncodeB36(ToCents(item.val)), Net.EncodeB36(item.ts or 0), Net.EncodeB36(item.seq or 0)))
         end
 
-        -- Include recently updated non-Top-5 balances so balance drops propagate proactively
         local byRecency = {}
         for playerName, rec in pairs(records.LIVE or {}) do
             if type(rec) == "table" and rec.val ~= nil then
@@ -735,10 +688,9 @@ local function SerializeBoardPayload(boardCode, extraLiveNames)
             local item = byRecency[i]
             included[item.name] = item
             table.insert(entries, string.format("%s,%s,%s,%s",
-                item.name, EncodeB36(ToCents(item.val)), EncodeB36(item.ts), EncodeB36(item.seq)))
+                item.name, Net.EncodeB36(ToCents(item.val)), Net.EncodeB36(item.ts), Net.EncodeB36(item.seq)))
         end
 
-        -- Include any specific ghost-leader names whose stale entries need eviction
         if type(extraLiveNames) == "table" then
             for name, _ in pairs(extraLiveNames) do
                 local disp = ns.FormatPlayerName(name)
@@ -746,7 +698,7 @@ local function SerializeBoardPayload(boardCode, extraLiveNames)
                 if rec and rec.val ~= nil and not included[disp] then
                     included[disp] = rec
                     table.insert(entries, string.format("%s,%s,%s,%s",
-                        disp, EncodeB36(ToCents(rec.val)), EncodeB36(rec.ts or 0), EncodeB36(rec.seq or 0)))
+                        disp, Net.EncodeB36(ToCents(rec.val)), Net.EncodeB36(rec.ts or 0), Net.EncodeB36(rec.seq or 0)))
                 end
             end
         end
@@ -754,7 +706,7 @@ local function SerializeBoardPayload(boardCode, extraLiveNames)
     elseif boardCode == "P" then
         local top = GetSortedBoardTop(records, feed, "P", SYNC_TOP_N)
         for _, item in ipairs(top) do
-            table.insert(entries, string.format("%s,%s", item.name, EncodeB36(ToCents(item.val))))
+            table.insert(entries, string.format("%s,%s", item.name, Net.EncodeB36(ToCents(item.val))))
         end
 
     elseif boardCode == "F" then
@@ -765,9 +717,9 @@ local function SerializeBoardPayload(boardCode, extraLiveNames)
             table.insert(entries, string.format("%s,%s,%s,%s,%s,%s",
                 gCode,
                 item.player or "Unknown",
-                EncodeB36(ToCents(item.mult)),
-                EncodeB36(ToCents(item.profit)),
-                EncodeB36(item.ts or 0),
+                Net.EncodeB36(ToCents(item.mult)),
+                Net.EncodeB36(ToCents(item.profit)),
+                Net.EncodeB36(item.ts or 0),
                 hash8))
         end
 
@@ -775,7 +727,7 @@ local function SerializeBoardPayload(boardCode, extraLiveNames)
         local top = GetSortedBoardTop(records, feed, boardCode, SYNC_TOP_N)
         for _, item in ipairs(top) do
             table.insert(entries, string.format("%s,%s,%s",
-                item.name, EncodeB36(ToCents(item.mult)), EncodeB36(ToCents(item.payout))))
+                item.name, Net.EncodeB36(ToCents(item.mult)), Net.EncodeB36(ToCents(item.payout))))
         end
     end
 
@@ -783,49 +735,12 @@ local function SerializeBoardPayload(boardCode, extraLiveNames)
 end
 
 -- ============================================================================
--- Paced Outbound Queue, Chunking/Reassembly & Jittered Reply Scheduler
+-- Paced Guild Queue & Jittered Reply Scheduler
 -- ============================================================================
-local function RawSendGuildMessage(payload)
-    if not IsInGuild or not IsInGuild() then return end
-    if not C_ChatInfo or not C_ChatInfo.SendAddonMessage then return end
-    if #payload > 255 then return end
-    C_ChatInfo.SendAddonMessage(ns.ADDON_PREFIX, payload, "GUILD")
-end
-
 local function EnqueueGuildMessage(payload, dedupKey)
     if not payload or payload == "" then return end
     if not ns.VerifyAndSyncGuildState() then return end
-
-    if dedupKey then
-        for i = #outboundQueue, 1, -1 do
-            if outboundQueue[i].key == dedupKey then
-                table.remove(outboundQueue, i)
-            end
-        end
-    end
-
-    if #payload <= MAX_PACKET_LEN then
-        table.insert(outboundQueue, { msg = payload, key = dedupKey })
-        return
-    end
-
-    outboundChunkId = (outboundChunkId % 46655) + 1
-    local idTok = EncodeB36(outboundChunkId)
-    local totalLen = #payload
-    local chunks = {}
-    local pos = 1
-    while pos <= totalLen do
-        local slice = string.sub(payload, pos, pos + CHUNK_SLICE_LEN - 1)
-        table.insert(chunks, slice)
-        pos = pos + CHUNK_SLICE_LEN
-    end
-    local total = #chunks
-    for idx, slice in ipairs(chunks) do
-        local pkt = string.format("CH:%s:%d/%d:%s", idTok, idx, total, slice)
-        if #pkt <= 255 then
-            table.insert(outboundQueue, { msg = pkt, key = dedupKey })
-        end
-    end
+    Net.Enqueue("GUILD", payload, nil, dedupKey)
 end
 
 local function ScheduleBoardReply(boardCode, extraLiveNames)
@@ -870,7 +785,7 @@ local function CancelBoardReply(boardCode)
 end
 
 -- ============================================================================
--- Gossip Sync Handlers & Legacy v2.5.2 Compatibility
+-- Gossip Sync Handlers & Legacy v2.5.2/v2.6.0 Compatibility
 -- ============================================================================
 local function HandleDigestMessage(rest)
     local seasonStr, hashList = string.match(rest, "^([^:]+):(.*)$")
@@ -894,16 +809,7 @@ local function CheckIfLocalTopHasBetter(boardCode, seenKeys, worstIncoming)
     local localTop = GetSortedBoardTop(records, feed, boardCode, limit)
     if #localTop == 0 then return false end
 
-    if boardCode == "L" then
-        for _, item in ipairs(localTop) do
-            if not seenKeys[item.name] then
-                if not worstIncoming or item.val > worstIncoming.val then
-                    return true
-                end
-            end
-        end
-        return false
-    elseif boardCode == "P" then
+    if boardCode == "L" or boardCode == "P" then
         for _, item in ipairs(localTop) do
             if not seenKeys[item.name] then
                 if not worstIncoming or item.val > worstIncoming.val then
@@ -955,9 +861,9 @@ local function HandleBoardMessage(rest)
             if boardCode == "L" then
                 local rawName, valB36, tsB36, seqB36 = string.match(token, "^([^,]+),([^,]+),([^,]+),([^,]+)$")
                 local dispName = SanitizeWireName(rawName)
-                local valCents = DecodeB36(valB36)
-                local ts       = DecodeB36(tsB36)
-                local seq      = DecodeB36(seqB36)
+                local valCents = Net.DecodeB36(valB36)
+                local ts       = Net.DecodeB36(tsB36)
+                local seq      = Net.DecodeB36(seqB36)
                 if dispName and valCents and ts and seq then
                     local val = FromCents(valCents)
                     local status = MergeLiveEntry(records, dispName, val, ts, seq)
@@ -979,7 +885,7 @@ local function HandleBoardMessage(rest)
             elseif boardCode == "P" then
                 local rawName, valB36 = string.match(token, "^([^,]+),([^,]+)$")
                 local dispName = SanitizeWireName(rawName)
-                local valCents = DecodeB36(valB36)
+                local valCents = Net.DecodeB36(valB36)
                 if dispName and valCents then
                     local val = FromCents(valCents)
                     local status = MergePeakEntry(records, dispName, val)
@@ -1000,9 +906,9 @@ local function HandleBoardMessage(rest)
                     string.match(token, "^([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]*)$")
                 local gameId = CODE_TO_GAME[gCode]
                 local dispName = SanitizeWireName(rawName)
-                local multCents = DecodeB36(multB36)
-                local payCents  = DecodeB36(payB36)
-                local ts        = DecodeB36(tsB36)
+                local multCents = Net.DecodeB36(multB36)
+                local payCents  = Net.DecodeB36(payB36)
+                local ts        = Net.DecodeB36(tsB36)
                 if gameId and dispName and multCents and payCents and ts then
                     local multVal = FromCents(multCents)
                     local payVal  = FromCents(payCents)
@@ -1030,8 +936,8 @@ local function HandleBoardMessage(rest)
                 if gameId then
                     local rawName, multB36, payB36 = string.match(token, "^([^,]+),([^,]+),([^,]+)$")
                     local dispName  = SanitizeWireName(rawName)
-                    local multCents = DecodeB36(multB36)
-                    local payCents  = DecodeB36(payB36)
+                    local multCents = Net.DecodeB36(multB36)
+                    local payCents  = Net.DecodeB36(payB36)
                     if dispName and multCents and payCents then
                         local multVal = FromCents(multCents)
                         local payVal  = FromCents(payCents)
@@ -1236,12 +1142,11 @@ local function ProcessGuildCommand(strippedSender, message)
     end
 end
 
-function ns.HandleIncomingGuildPacket(prefix, message, channel, sender)
-    if prefix ~= ns.ADDON_PREFIX or channel ~= "GUILD" then return end
+local function HandleLeaderboardPacket(message, channel, sender, strippedSender)
+    if channel ~= "GUILD" then return end
+    if string.sub(message, 1, 4) == "PVP:" then return end
     if not ns.VerifyAndSyncGuildState() then return end
-    if ns.IsSelfSender(sender) then return end
 
-    local strippedSender = ns.StripRealm(sender)
     local shortSender = Ambiguate and Ambiguate(sender, "short") or strippedSender
     if not strippedSender or strippedSender == "" then return end
 
@@ -1252,37 +1157,16 @@ function ns.HandleIncomingGuildPacket(prefix, message, channel, sender)
         end
     end
 
-    if string.sub(message, 1, 3) == "CH:" then
-        local idTok, idxStr, totStr, slice = string.match(message, "^CH:([^:]+):(%d+)/(%d+):(.*)$")
-        local idx = tonumber(idxStr)
-        local tot = tonumber(totStr)
-        if not idTok or not idx or not tot or tot < 1 or tot > 32 or idx < 1 or idx > tot then
-            return
-        end
-        local bufKey = strippedSender .. ":" .. idTok
-        local buf = chunkBuffers[bufKey]
-        if not buf or buf.total ~= tot then
-            buf = {
-                total    = tot,
-                received = 0,
-                parts    = {},
-                expires  = GetTime() + CHUNK_TIMEOUT,
-            }
-            chunkBuffers[bufKey] = buf
-        end
-        if not buf.parts[idx] then
-            buf.parts[idx] = slice
-            buf.received = buf.received + 1
-        end
-        if buf.received >= buf.total then
-            chunkBuffers[bufKey] = nil
-            local fullMsg = table.concat(buf.parts)
-            ProcessGuildCommand(strippedSender, fullMsg)
-        end
-        return
-    end
-
     ProcessGuildCommand(strippedSender, message)
+end
+
+Net.RegisterHandler("LEADERBOARD", HandleLeaderboardPacket)
+
+function ns.HandleIncomingGuildPacket(prefix, message, channel, sender)
+    if prefix ~= ns.ADDON_PREFIX or channel ~= "GUILD" then return end
+    if ns.IsSelfSender and ns.IsSelfSender(sender) then return end
+    local stripped = ns.StripRealm and ns.StripRealm(sender) or (sender or "")
+    HandleLeaderboardPacket(message, channel, sender, stripped)
 end
 
 -- ============================================================================
@@ -1291,11 +1175,7 @@ end
 function ns.SendGuildPacket(payload)
     if not ns.VerifyAndSyncGuildState() then return end
     if not payload or payload == "" then return end
-    if #payload <= MAX_PACKET_LEN then
-        RawSendGuildMessage(payload)
-    else
-        EnqueueGuildMessage(payload)
-    end
+    Net.SendImmediate("GUILD", payload)
 end
 
 function ns.BroadcastLiveBalance()
@@ -1351,43 +1231,18 @@ function ns.RequestGuildLeaderboardSync(force)
 end
 
 -- ============================================================================
--- Background Scheduler (Pure Lua OnUpdate: Send Queue + Jitter Replies)
+-- Jittered Board Reply Scheduler
 -- ============================================================================
 local SyncFrame = CreateFrame("Frame", "VoidCasinoSyncFrame", UIParent)
-SyncFrame:SetScript("OnUpdate", function(self, elapsed)
-    if #outboundQueue == 0 and next(pendingReplies) == nil and next(chunkBuffers) == nil then
-        return
-    end
-
+SyncFrame:SetScript("OnUpdate", function()
+    if next(pendingReplies) == nil then return end
     local now = GetTime()
-
     for code, entry in pairs(pendingReplies) do
         if now >= entry.fireAt then
             pendingReplies[code] = nil
             if ns.VerifyAndSyncGuildState() and IsBoardNonEmpty(code) then
                 lastSentBoardTime[code] = now
                 EnqueueGuildMessage(SerializeBoardPayload(code, entry.extraLiveNames), "LB:" .. code)
-            end
-        end
-    end
-
-    sendElapsed = sendElapsed + elapsed
-    if sendElapsed >= SEND_INTERVAL and #outboundQueue > 0 then
-        sendElapsed = 0
-        local item = table.remove(outboundQueue, 1)
-        if item and item.msg then
-            RawSendGuildMessage(item.msg)
-        end
-    elseif #outboundQueue == 0 then
-        sendElapsed = SEND_INTERVAL
-    end
-
-    cleanupElapsed = cleanupElapsed + elapsed
-    if cleanupElapsed >= 5.0 then
-        cleanupElapsed = 0
-        for key, buf in pairs(chunkBuffers) do
-            if now >= buf.expires then
-                chunkBuffers[key] = nil
             end
         end
     end

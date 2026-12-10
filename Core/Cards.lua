@@ -1,7 +1,7 @@
 -- ============================================================================
--- VoidCasino - Cards.lua
+-- VoidCasino - Core/Cards.lua
 -- Universal Deck/Shoe Engine & Reusable Card Renderer (Assets\Suits.tga)
--- Shared across Blackjack, Video Poker, and any future card-based modules
+-- Shared across Blackjack, Video Poker, and future card-based PvP/Solo games
 -- ============================================================================
 
 local ADDON_NAME, ns = ...

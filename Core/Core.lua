@@ -1,40 +1,18 @@
 -- ============================================================================
--- VoidCasino - Core.lua
--- Shared Palette, UI Primitives, PRNG, Unified Bankroll & Real-Time Guild Sync
+-- VoidCasino - Core/Core.lua
+-- PRNG, Formatting, Registries, Unified Bankroll, PvP Escrow & Addon Events
 -- ============================================================================
 
 local ADDON_NAME, ns = ...
-ns.ADDON_NAME = ADDON_NAME
-ns.ADDON_PREFIX = "VOIDCASINO"
 
 local EventFrame = CreateFrame("Frame", "VoidCasinoEventFrame", UIParent)
-
-if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
-    C_ChatInfo.RegisterAddonMessagePrefix(ns.ADDON_PREFIX)
-end
-
--- Palette: Deep Obsidian, Dark Slate, and Neon Purple
-ns.COLORS = {
-    bgMain       = {0.05, 0.05, 0.07, 0.97},
-    bgPanel      = {0.08, 0.08, 0.11, 1.00},
-    bgInput      = {0.04, 0.04, 0.06, 1.00},
-    border       = {0.16, 0.15, 0.22, 1.00},
-    purpleBright = {0.62, 0.31, 0.87, 1.00}, -- #9D4EDD
-    purpleBtn    = {0.48, 0.17, 0.75, 1.00}, -- #7B2CBF
-    purpleHover  = {0.68, 0.39, 0.93, 1.00},
-    purpleDim    = {0.24, 0.12, 0.38, 0.65},
-    crashRed     = {0.92, 0.24, 0.32, 1.00},
-    crashRedDim  = {0.35, 0.09, 0.13, 0.55},
-    textLight    = {0.95, 0.95, 0.98, 1.00},
-    textMuted    = {0.55, 0.54, 0.65, 1.00},
-}
 
 -- Unified Bankroll Constants
 ns.STARTING_CREDITS = 1000
 ns.REFILL_COOLDOWN  = 3600 -- 1 hour (3600 seconds) when balance hits 0
 ns.DB_SEASON        = 1    -- Increment to perform a clean one-time wipe across clients
 
--- Game Module Registry & Leaderboard Definitions
+-- Solo Game Module Registry & Leaderboard Definitions
 ns.GameOrder = {
     { id = "CRASH",     label = "Crash",       tag = "Crash" },
     { id = "BLACKJACK", label = "Blackjack",   tag = "BJ" },
@@ -52,7 +30,9 @@ ns.LeaderboardTabs = {
     { id = "HILO",      short = "HiLo",  title = "Hi-Lo — Highest Multiplier",  feedTitle = "Recent Hi-Lo Wins" },
 }
 
-ns.Games = {}
+ns.Games    = ns.Games or {}
+ns.PvPOrder = ns.PvPOrder or {}
+ns.PvPModes = ns.PvPModes or {}
 
 function ns.RegisterGame(id, moduleTable)
     ns.Games[id] = moduleTable
@@ -95,6 +75,26 @@ function ns.EnsureGameRecords(targetDb)
         if type(targetDb.gameRecords[info.id]) ~= "table" then
             targetDb.gameRecords[info.id] = { mult = 0, payout = 0 }
         end
+    end
+end
+
+function ns.EnsurePvPData(targetDb)
+    if type(targetDb) ~= "table" then return end
+    if type(targetDb.pvpStats) ~= "table" then
+        targetDb.pvpStats = {}
+    end
+    targetDb.pvpStats.wins       = targetDb.pvpStats.wins or 0
+    targetDb.pvpStats.losses     = targetDb.pvpStats.losses or 0
+    targetDb.pvpStats.draws      = targetDb.pvpStats.draws or 0
+    targetDb.pvpStats.netProfit  = targetDb.pvpStats.netProfit or 0
+    targetDb.pvpStats.streak     = targetDb.pvpStats.streak or 0
+    targetDb.pvpStats.bestStreak = targetDb.pvpStats.bestStreak or 0
+
+    if type(targetDb.settings) ~= "table" then
+        targetDb.settings = {}
+    end
+    if targetDb.settings.pvpChallengeNotify ~= "TOAST" and targetDb.settings.pvpChallengeNotify ~= "CHAT" then
+        targetDb.settings.pvpChallengeNotify = "TOAST"
     end
 end
 
@@ -229,108 +229,6 @@ function ns.GetMyFormattedName()
 end
 
 -- ============================================================================
--- Shared UI Primitives (Zero BackdropTemplate Taint)
--- ============================================================================
-function ns.StyleBox(frame, bgCol, borderCol)
-    if not frame.bgTex then
-        frame.bgTex = frame:CreateTexture(nil, "BACKGROUND")
-        frame.bgTex:SetAllPoints()
-    end
-    frame.bgTex:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], bgCol[4] or 1)
-
-    if borderCol then
-        if not frame.borders then
-            frame.borders = {}
-            for i = 1, 4 do
-                frame.borders[i] = frame:CreateTexture(nil, "BORDER")
-            end
-        end
-        local b = frame.borders
-        b[1]:SetPoint("TOPLEFT", 0, 0); b[1]:SetPoint("TOPRIGHT", 0, 0); b[1]:SetHeight(1)
-        b[2]:SetPoint("BOTTOMLEFT", 0, 0); b[2]:SetPoint("BOTTOMRIGHT", 0, 0); b[2]:SetHeight(1)
-        b[3]:SetPoint("TOPLEFT", 0, 0); b[3]:SetPoint("BOTTOMLEFT", 0, 0); b[3]:SetWidth(1)
-        b[4]:SetPoint("TOPRIGHT", 0, 0); b[4]:SetPoint("BOTTOMRIGHT", 0, 0); b[4]:SetWidth(1)
-        for i = 1, 4 do
-            b[i]:SetColorTexture(borderCol[1], borderCol[2], borderCol[3], borderCol[4] or 1)
-        end
-    end
-end
-
-function ns.CreateCustomButton(parent, width, height, label, isPrimary)
-    local btn = CreateFrame("Button", nil, parent)
-    btn:SetSize(width, height)
-    local baseCol = isPrimary and ns.COLORS.purpleBtn or ns.COLORS.bgInput
-    local brdCol  = isPrimary and ns.COLORS.purpleBright or ns.COLORS.border
-    ns.StyleBox(btn, baseCol, brdCol)
-
-    btn.isPrimary = isPrimary
-    btn.label = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    btn.label:SetPoint("CENTER")
-    btn.label:SetText(label)
-    btn.label:SetTextColor(unpack(ns.COLORS.textLight))
-
-    btn:SetScript("OnEnter", function(self)
-        if self.IsEnabled and not self:IsEnabled() then return end
-        if self.isPrimary then
-            self.bgTex:SetColorTexture(unpack(ns.COLORS.purpleHover))
-        else
-            self.bgTex:SetColorTexture(0.14, 0.13, 0.20, 1)
-        end
-    end)
-    btn:SetScript("OnLeave", function(self)
-        if self.isPrimary then
-            self.bgTex:SetColorTexture(unpack(self.customCol or ns.COLORS.purpleBtn))
-        else
-            self.bgTex:SetColorTexture(unpack(self.customCol or ns.COLORS.bgInput))
-        end
-    end)
-    return btn
-end
-
-function ns.CreateToggleSwitch(parent, labelText, onToggle)
-    local container = CreateFrame("Frame", nil, parent)
-    container:SetSize(206, 26)
-
-    local lbl = container:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    lbl:SetPoint("LEFT", 0, 0)
-    lbl:SetText(labelText)
-    lbl:SetTextColor(unpack(ns.COLORS.textMuted))
-
-    local sw = CreateFrame("Button", nil, container)
-    sw:SetSize(40, 20)
-    sw:SetPoint("RIGHT", 0, 0)
-    ns.StyleBox(sw, ns.COLORS.bgInput, ns.COLORS.border)
-
-    local knob = sw:CreateTexture(nil, "ARTWORK")
-    knob:SetSize(14, 14)
-    knob:SetPoint("LEFT", 3, 0)
-    knob:SetColorTexture(0.45, 0.45, 0.52, 1)
-
-    sw.state = false
-    local function UpdateVisual()
-        if sw.state then
-            sw.bgTex:SetColorTexture(unpack(ns.COLORS.purpleBtn))
-            knob:ClearAllPoints()
-            knob:SetPoint("RIGHT", -3, 0)
-            knob:SetColorTexture(1, 1, 1, 1)
-        else
-            sw.bgTex:SetColorTexture(unpack(ns.COLORS.bgInput))
-            knob:ClearAllPoints()
-            knob:SetPoint("LEFT", 3, 0)
-            knob:SetColorTexture(0.45, 0.45, 0.52, 1)
-        end
-    end
-
-    sw:SetScript("OnClick", function()
-        sw.state = not sw.state
-        UpdateVisual()
-        if onToggle then onToggle(sw.state) end
-    end)
-
-    return container, sw
-end
-
--- ============================================================================
 -- Unified Bankroll & Cross-Game Outcome API
 -- ============================================================================
 local function TouchLocalBalance()
@@ -345,11 +243,15 @@ local function TouchLocalBalance()
         db.balanceSeq = (db.balanceSeq or 0) + 1
     end
 end
+
 function ns.HasActiveWager()
     for _, mod in pairs(ns.Games) do
         if mod.IsBusy and mod:IsBusy() then
             return true
         end
+    end
+    if ns.PvP and ns.PvP.IsBusy and ns.PvP:IsBusy() then
+        return true
     end
     return false
 end
@@ -394,6 +296,26 @@ function ns.DeductCredits(amount)
     if req < 0.01 then
         DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino]|r Balance is 0.00! Wait for the 1-hour auto-refill timer to restore your 1,000 credits.")
         return false, 0
+    end
+    db.credits = math.max(0, math.floor((db.credits - req) * 100 + 0.5) / 100)
+    TouchLocalBalance()
+    return true, req
+end
+
+function ns.DeductExactCredits(amount)
+    ns.CheckBankrollRefill()
+    local db = ns.db
+    if not db then return false, "Database unavailable" end
+    local rawAmt = tonumber(amount) or 0
+    if rawAmt ~= rawAmt or rawAmt == math.huge or rawAmt <= 0 then
+        return false, "Invalid wager amount"
+    end
+    local req = math.floor(rawAmt * 100 + 1e-6) / 100
+    if req < 0.01 then
+        return false, "Minimum wager is 0.01 C"
+    end
+    if (db.credits + 1e-6) < req then
+        return false, string.format("Need %.2f C (you have %.2f C)", req, db.credits or 0)
     end
     db.credits = math.max(0, math.floor((db.credits - req) * 100 + 0.5) / 100)
     TouchLocalBalance()
@@ -487,6 +409,74 @@ function ns.RecordGameOutcome(gameRaw, won, betAmt, multVal, profitVal, shortHas
     if ns.RefreshHub then ns.RefreshHub() end
 end
 
+function ns.RecordPvPOutcome(modeId, modeTag, opponentDisplay, won, isDraw, wagerAmt, shortHash)
+    local db = ns.db
+    if not db then return end
+    ns.EnsurePvPData(db)
+
+    local wager = tonumber(wagerAmt) or 0
+    if wager <= 0 then
+        -- Safe Handshake Test Mode (0 C): no bankroll, stat, or leaderboard side effects
+        return
+    end
+
+    local stats = db.pvpStats
+    local oppName = ns.FormatPlayerName(opponentDisplay or "Opponent")
+    local hash = shortHash or string.sub(ns.GenerateRoundHash(wager), 1, 16)
+
+    if isDraw then
+        stats.draws = (stats.draws or 0) + 1
+    elseif won then
+        db.wins = (db.wins or 0) + 1
+        stats.wins = (stats.wins or 0) + 1
+        stats.streak = (stats.streak or 0) + 1
+        if stats.streak > (stats.bestStreak or 0) then
+            stats.bestStreak = stats.streak
+        end
+        db.netProfit = math.floor(((db.netProfit or 0) + wager) * 100 + 0.5) / 100
+        stats.netProfit = math.floor(((stats.netProfit or 0) + wager) * 100 + 0.5) / 100
+        if db.credits > (db.peakBalance or 0) then
+            db.peakBalance = db.credits
+        end
+    else
+        db.losses = (db.losses or 0) + 1
+        stats.losses = (stats.losses or 0) + 1
+        stats.streak = 0
+        db.netProfit = math.floor(((db.netProfit or 0) - wager) * 100 + 0.5) / 100
+        stats.netProfit = math.floor(((stats.netProfit or 0) - wager) * 100 + 0.5) / 100
+    end
+
+    if math.abs(db.netProfit or 0) < 0.005 then db.netProfit = 0 end
+    if math.abs(stats.netProfit or 0) < 0.005 then stats.netProfit = 0 end
+
+    local entry = {
+        game     = modeId,
+        tag      = modeTag or "PvP",
+        player   = ns.GetMyFormattedName(),
+        opponent = oppName,
+        isSelf   = true,
+        isPvP    = true,
+        bet      = wager,
+        mult     = won and 2.0 or (isDraw and 1.0 or 0.0),
+        profit   = won and wager or 0,
+        won      = won and true or false,
+        isDraw   = isDraw and true or false,
+        hash     = hash,
+    }
+
+    table.insert(db.betLog, 1, entry)
+    while #db.betLog > 30 do
+        table.remove(db.betLog)
+    end
+
+    if ns.VerifyAndSyncGuildState and ns.VerifyAndSyncGuildState() and ns.BroadcastLiveBalance then
+        ns.BroadcastLiveBalance()
+    end
+
+    ns.CheckBankrollRefill()
+    if ns.RefreshHub then ns.RefreshHub() end
+end
+
 -- ============================================================================
 -- Initialization & Events
 -- ============================================================================
@@ -494,6 +484,7 @@ EventFrame:RegisterEvent("ADDON_LOADED")
 EventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 EventFrame:RegisterEvent("GUILD_ROSTER_UPDATE")
 EventFrame:RegisterEvent("PLAYER_GUILD_UPDATE")
+EventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 EventFrame:RegisterEvent("CHAT_MSG_ADDON")
 
 EventFrame:SetScript("OnEvent", function(self, event, ...)
@@ -546,6 +537,7 @@ EventFrame:SetScript("OnEvent", function(self, event, ...)
             VoidCasinoDB.betLog           = VoidCasinoDB.betLog or {}
 
             ns.EnsureGameRecords(VoidCasinoDB)
+            ns.EnsurePvPData(VoidCasinoDB)
 
             if (VoidCasinoDB.highestCashoutMult or 0) > (VoidCasinoDB.gameRecords.CRASH.mult or 0) then
                 VoidCasinoDB.gameRecords.CRASH.mult   = VoidCasinoDB.highestCashoutMult
@@ -556,8 +548,24 @@ EventFrame:SetScript("OnEvent", function(self, event, ...)
             prngState = ns.MixSeed(GetServerTime() + math.floor(GetTime() * 1000))
 
             if ns.InitAccountLeaderboardDB then ns.InitAccountLeaderboardDB() end
+
+            -- Reconcile any abandoned mid-match PvP escrow from disconnect /reload
+            if type(VoidCasinoDB.activePvpEscrow) == "table" then
+                local esc = VoidCasinoDB.activePvpEscrow
+                VoidCasinoDB.activePvpEscrow = nil
+                if (esc.wager or 0) > 0 then
+                    ns.RecordPvPOutcome(esc.modeId or "PVP", esc.modeTag or "PvP", esc.opponent or "Opponent", false, false, esc.wager, esc.hash)
+                    DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                        "|cffe63946[VoidCasino PvP]|r Abandoned match vs %s settled as forfeit loss (|cffffffff%.2f C|r).",
+                        ns.FormatPlayerName(esc.opponent or "Opponent"),
+                        esc.wager
+                    ))
+                end
+            end
+
             ns.CheckBankrollRefill()
             if ns.VerifyAndSyncGuildState then ns.VerifyAndSyncGuildState() end
+            if ns.PvP and ns.PvP.Init then ns.PvP:Init() end
             if ns.BuildHub then ns.BuildHub() end
         end
 
@@ -571,8 +579,14 @@ EventFrame:SetScript("OnEvent", function(self, event, ...)
     elseif event == "GUILD_ROSTER_UPDATE" or event == "PLAYER_GUILD_UPDATE" then
         if ns.VerifyAndSyncGuildState then ns.VerifyAndSyncGuildState() end
         if ns.RefreshClanDrawer then ns.RefreshClanDrawer() end
+        if ns.PvP and ns.PvP.OnGroupRosterUpdate then ns.PvP:OnGroupRosterUpdate() end
+
+    elseif event == "GROUP_ROSTER_UPDATE" then
+        if ns.PvP and ns.PvP.OnGroupRosterUpdate then ns.PvP:OnGroupRosterUpdate() end
 
     elseif event == "CHAT_MSG_ADDON" then
-        if ns.HandleIncomingGuildPacket then ns.HandleIncomingGuildPacket(...) end
+        if ns.Net and ns.Net.DispatchIncoming then
+            ns.Net.DispatchIncoming(...)
+        end
     end
 end)

@@ -1,17 +1,25 @@
 ## Interface: 16001
 ## Title: |cff9d4eddVoid|rCasino
-## Notes: Modular casino hub with unified bankroll, 1-hour refill lockout, and guild leaderboards.
+## Notes: Modular casino hub with unified bankroll, 1-hour refill lockout, guild leaderboards, and PvP arena.
 ## Author: thereturnnull
-## Version: 2.6.0
+## Version: 2.7.0
 ## SavedVariables: VoidCasinoAccountDB
 ## SavedVariablesPerCharacter: VoidCasinoDB
 
-Core.lua
-Leaderboard.lua
-Cards.lua
-Hub.lua
+Core\Theme.lua
+Core\UI.lua
+Core\Net.lua
+Core\Core.lua
+Core\Cards.lua
+Systems\Leaderboard.lua
+Systems\Settings.lua
+Systems\Hub.lua
 Games\Crash.lua
 Games\Blackjack.lua
 Games\HiLo.lua
 Games\Roulette.lua
 Games\VideoPoker.lua
+PvP\Engine.lua
+PvP\Deathroll.lua
+PvP\HighCard.lua
+PvP\Minesweeper.lua
