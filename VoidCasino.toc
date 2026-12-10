@@ -2,7 +2,11 @@
 ## Title: |cff9d4eddVoid|rCasino
 ## Notes: Modular casino hub with unified bankroll, 1-hour refill lockout, guild leaderboards, and PvP arena.
 ## Author: thereturnnull
-## Version: 2.7.0
+## Version: 2.7.1
+## IconTexture: Interface\Icons\INV_Misc_Coin_02
+## AddonCompartmentFunc: VoidCasino_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: VoidCasino_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: VoidCasino_OnAddonCompartmentLeave
 ## SavedVariables: VoidCasinoAccountDB
 ## SavedVariablesPerCharacter: VoidCasinoDB
 
@@ -13,6 +17,7 @@ Core\Core.lua
 Core\Cards.lua
 Systems\Leaderboard.lua
 Systems\Settings.lua
+Systems\Minimap.lua
 Systems\Hub.lua
 Games\Crash.lua
 Games\Blackjack.lua

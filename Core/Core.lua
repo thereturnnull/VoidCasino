@@ -96,6 +96,12 @@ function ns.EnsurePvPData(targetDb)
     if targetDb.settings.pvpChallengeNotify ~= "TOAST" and targetDb.settings.pvpChallengeNotify ~= "CHAT" then
         targetDb.settings.pvpChallengeNotify = "TOAST"
     end
+    if targetDb.settings.showMinimapButton == nil then
+        targetDb.settings.showMinimapButton = true
+    end
+    if type(targetDb.settings.minimapAngle) ~= "number" then
+        targetDb.settings.minimapAngle = 220
+    end
 end
 
 -- ============================================================================
@@ -567,6 +573,7 @@ EventFrame:SetScript("OnEvent", function(self, event, ...)
             if ns.VerifyAndSyncGuildState then ns.VerifyAndSyncGuildState() end
             if ns.PvP and ns.PvP.Init then ns.PvP:Init() end
             if ns.BuildHub then ns.BuildHub() end
+            if ns.Minimap and ns.Minimap.Init then ns.Minimap:Init() end
         end
 
     elseif event == "PLAYER_ENTERING_WORLD" then
@@ -575,6 +582,7 @@ EventFrame:SetScript("OnEvent", function(self, event, ...)
             if ns.RequestGuildLeaderboardSync then ns.RequestGuildLeaderboardSync() end
         end
         if ns.RefreshHub then ns.RefreshHub() end
+        if ns.Minimap and ns.Minimap.Refresh then ns.Minimap:Refresh() end
 
     elseif event == "GUILD_ROSTER_UPDATE" or event == "PLAYER_GUILD_UPDATE" then
         if ns.VerifyAndSyncGuildState then ns.VerifyAndSyncGuildState() end

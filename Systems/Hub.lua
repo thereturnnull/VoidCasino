@@ -59,6 +59,9 @@ function ns.UpdatePvPBadge(count)
         PvPSectionBtn.customCol = isSelected and COLORS.purpleBtn or COLORS.bgInput
         ns.StyleBox(PvPSectionBtn, PvPSectionBtn.customCol, isSelected and COLORS.purpleBright or COLORS.border)
     end
+    if ns.Minimap and ns.Minimap.SetPvPBadge then
+        ns.Minimap:SetPvPBadge(n)
+    end
 end
 
 -- ============================================================================
@@ -846,10 +849,7 @@ function ns.BuildHub()
     ns.SelectGame("CRASH")
 end
 
--- Slash Commands: /vcasino or /voidcasino
-SLASH_VOIDCASINO1 = "/vcasino"
-SLASH_VOIDCASINO2 = "/voidcasino"
-SlashCmdList["VOIDCASINO"] = function()
+function ns.ToggleHub()
     if not MainFrame then return end
     if MainFrame:IsShown() then
         MainFrame:Hide()
@@ -861,4 +861,26 @@ SlashCmdList["VOIDCASINO"] = function()
         ns.RefreshHub()
         MainFrame:Show()
     end
+end
+
+function ns.OpenHubToSettings()
+    if not MainFrame then return end
+    if not MainFrame:IsShown() then
+        ns.CheckBankrollRefill()
+        if ns.VerifyAndSyncGuildState() then
+            ns.RequestGuildLeaderboardSync()
+        end
+        ns.RefreshHub()
+        MainFrame:Show()
+    end
+    if ns.ToggleSettingsDrawer then
+        ns.ToggleSettingsDrawer()
+    end
+end
+
+-- Slash Commands: /vcasino or /voidcasino
+SLASH_VOIDCASINO1 = "/vcasino"
+SLASH_VOIDCASINO2 = "/voidcasino"
+SlashCmdList["VOIDCASINO"] = function()
+    ns.ToggleHub()
 end

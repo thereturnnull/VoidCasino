@@ -10,9 +10,10 @@ local Settings = {}
 ns.Settings = Settings
 
 local ui = {
-    drawer       = nil,
-    notifyToggle = nil,
-    notifyDesc   = nil,
+    drawer        = nil,
+    notifyToggle  = nil,
+    notifyDesc    = nil,
+    minimapToggle = nil,
 }
 
 -- ============================================================================
@@ -40,6 +41,10 @@ function Settings.GetPvPNotifyMode()
         return "TOAST"
     end
     return mode
+end
+
+function Settings.IsMinimapButtonShown()
+    return Settings.Get("showMinimapButton", true) and true or false
 end
 
 -- ============================================================================
@@ -89,6 +94,9 @@ function Settings:Refresh()
         else
             ui.notifyDesc:SetText("|cfff5c747Active: Chat Message Only|r\n|cff888899Prints a chat alert and lights up the PvP badge without a popup.|r")
         end
+    end
+    if ui.minimapToggle then
+        ui.minimapToggle:SetState(Settings.IsMinimapButtonShown())
     end
 end
 
@@ -153,9 +161,34 @@ function Settings:BuildDrawer(parentMainFrame)
     desc:SetJustifyV("TOP")
     ui.notifyDesc = desc
 
+    -- Panel 2: Interface & Minimap
+    local minimapPanel = CreateFrame("Frame", nil, drawer)
+    minimapPanel:SetPoint("TOPLEFT", pvpPanel, "BOTTOMLEFT", 0, -10)
+    minimapPanel:SetPoint("TOPRIGHT", pvpPanel, "BOTTOMRIGHT", 0, -10)
+    minimapPanel:SetHeight(74)
+    ns.StyleBox(minimapPanel, COLORS.bgPanel, COLORS.border)
+
+    local mapTitle = minimapPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    mapTitle:SetPoint("TOPLEFT", 12, -10)
+    mapTitle:SetText("|cff9d4eddInterface & Minimap|r")
+
+    local mapRow, mapSw = ns.CreateToggleSwitch(minimapPanel, "Show Minimap Button", function(isOn)
+        Settings.Set("showMinimapButton", isOn)
+        Settings:Refresh()
+        if ns.Minimap and ns.Minimap.Refresh then
+            ns.Minimap:Refresh()
+        end
+    end)
+    mapRow:SetPoint("TOPLEFT", 12, -34)
+    mapRow:SetPoint("TOPRIGHT", -12, -34)
+    if mapRow.label then
+        mapRow.label:SetTextColor(unpack(COLORS.textLight))
+    end
+    ui.minimapToggle = mapSw
+
     -- Lower Panel: Reserved for Future Settings
     local futurePanel = CreateFrame("Frame", nil, drawer)
-    futurePanel:SetPoint("TOPLEFT", pvpPanel, "BOTTOMLEFT", 0, -10)
+    futurePanel:SetPoint("TOPLEFT", minimapPanel, "BOTTOMLEFT", 0, -10)
     futurePanel:SetPoint("BOTTOMRIGHT", -10, 12)
     ns.StyleBox(futurePanel, COLORS.bgPanel, COLORS.border)
 

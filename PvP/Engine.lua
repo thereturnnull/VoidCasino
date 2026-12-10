@@ -875,27 +875,27 @@ function PvP:BuildMatchShell(parent, modeInfo)
     ns.StyleBox(header, COLORS.bgMain, COLORS.border)
 
     local titleText = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    titleText:SetPoint("TOPLEFT", 12, -8)
+    titleText:SetPoint("TOPLEFT", 12, -7)
 
     local seedText = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    seedText:SetPoint("BOTTOMLEFT", 12, 8)
+    seedText:SetPoint("BOTTOMLEFT", 12, 7)
 
     local pingText = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    pingText:SetPoint("TOPRIGHT", -12, -9)
+    pingText:SetPoint("TOPRIGHT", -12, -6)
 
-    local forfeitBtn = ns.CreateCustomButton(header, 64, 22, "Forfeit", false)
+    local forfeitBtn = ns.CreateCustomButton(header, 64, 21, "Forfeit", false)
     forfeitBtn.label:SetFontObject("GameFontHighlightSmall")
-    forfeitBtn:SetPoint("BOTTOMRIGHT", -10, 6)
+    forfeitBtn:SetPoint("BOTTOMRIGHT", -10, 5)
     forfeitBtn:SetScript("OnClick", function() PvP:ForfeitMatch() end)
 
-    local cancelBtn = ns.CreateCustomButton(header, 88, 22, "Offer Cancel", false)
+    local cancelBtn = ns.CreateCustomButton(header, 88, 21, "Offer Cancel", false)
     cancelBtn.label:SetFontObject("GameFontHighlightSmall")
     cancelBtn:SetPoint("RIGHT", forfeitBtn, "LEFT", -6, 0)
     cancelBtn:SetScript("OnClick", function() PvP:RequestMutualCancel() end)
 
-    local lobbyBtn = ns.CreateCustomButton(header, 108, 24, "Open PvP Lobby", true)
+    local lobbyBtn = ns.CreateCustomButton(header, 108, 21, "Open PvP Lobby", true)
     lobbyBtn.label:SetFontObject("GameFontHighlightSmall")
-    lobbyBtn:SetPoint("RIGHT", -10, 0)
+    lobbyBtn:SetPoint("BOTTOMRIGHT", -10, 5)
     lobbyBtn:SetScript("OnClick", function()
         if ns.SelectPvPView then ns.SelectPvPView("LOBBY") end
     end)
