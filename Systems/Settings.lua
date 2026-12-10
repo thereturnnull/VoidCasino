@@ -200,7 +200,7 @@ function Settings:BuildDrawer(parentMainFrame)
 
     local verText = futurePanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     verText:SetPoint("BOTTOM", 0, 12)
-    verText:SetText("|cff888899VoidCasino v" .. (ns.VERSION or "2.7.0") .. "|r")
+    verText:SetText("|cff888899VoidCasino v" .. (ns.VERSION or "2.8.1") .. "|r")
 
     self:Refresh()
     return drawer

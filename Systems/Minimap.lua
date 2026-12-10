@@ -6,20 +6,20 @@
 local ADDON_NAME, ns = ...
 
 local CFG = {
-    DEFAULT_ANGLE    = 220,
-    RIM_OFFSET       = 6,
-    SUIT_TEXTURE     = "Interface\\AddOns\\VoidCasino\\Assets\\Suits",
-    SPADE_COORDS     = { 0.005, 0.495, 0.005, 0.495 },
-    COMPARTMENT_ICON = "Interface\\Icons\\INV_Misc_Coin_02",
+    DEFAULT_ANGLE = 220,
+    RIM_OFFSET    = 6,
+    SUIT_TEXTURE  = "Interface\\AddOns\\VoidCasino\\Assets\\Suits",
+    SPADE_COORDS  = { 0.005, 0.495, 0.005, 0.495 },
 }
 
 local MinimapMod = {}
 ns.Minimap = MinimapMod
 
 local state = {
-    initialized = false,
-    dragging    = false,
-    pvpCount    = 0,
+    initialized   = false,
+    dragging      = false,
+    pvpCount      = 0,
+    minimapHooked = false,
 }
 
 local ui = {
@@ -34,7 +34,7 @@ local function PopulateTooltip(anchorFrame, anchorPoint)
     if not GameTooltip then return end
     GameTooltip:SetOwner(anchorFrame or UIParent, anchorPoint or "ANCHOR_LEFT")
     GameTooltip:ClearLines()
-    GameTooltip:AddDoubleLine("|cff9d4eddVoid|r|cffffffffCasino|r", "|cff888899v" .. (ns.VERSION or "2.7.1") .. "|r")
+    GameTooltip:AddDoubleLine("|cff9d4eddVoid|r|cffffffffCasino|r", "|cff888899v" .. (ns.VERSION or "2.8.1") .. "|r")
 
     if ns.db then
         local credits = ns.FormatCredits and ns.FormatCredits(ns.db.credits) or string.format("%.2f", ns.db.credits or 0)
@@ -56,50 +56,29 @@ local function PopulateTooltip(anchorFrame, anchorPoint)
 end
 
 -- ============================================================================
--- Global Addon Compartment Callbacks (Used by .toc & AddonCompartmentFrame)
+-- Global Addon Compartment Callbacks (Registered via VoidCasino.toc)
 -- ============================================================================
-function VoidCasino_OnAddonCompartmentClick(_, buttonName)
-    if buttonName == "RightButton" then
+function VoidCasino_OnAddonCompartmentClick(_, buttonArg)
+    local btn = (type(buttonArg) == "table" and buttonArg.buttonName) or buttonArg
+    if btn == "RightButton" then
         if ns.OpenHubToSettings then ns.OpenHubToSettings() end
     else
         if ns.ToggleHub then ns.ToggleHub() end
     end
 end
 
-function VoidCasino_OnAddonCompartmentEnter(_, menuButtonFrame)
-    PopulateTooltip(menuButtonFrame or UIParent, "ANCHOR_LEFT")
+function VoidCasino_OnAddonCompartmentEnter(arg1, arg2)
+    local anchor = (type(arg2) == "table" and arg2.GetObjectType and arg2)
+        or (type(arg1) == "table" and arg1.GetObjectType and arg1)
+        or AddonCompartmentFrame
+        or UIParent
+    PopulateTooltip(anchor, "ANCHOR_LEFT")
 end
 
 function VoidCasino_OnAddonCompartmentLeave()
     if GameTooltip then
         GameTooltip:Hide()
     end
-end
-
-local function RegisterAddonCompartment()
-    if not AddonCompartmentFrame or not AddonCompartmentFrame.RegisterAddon then
-        return
-    end
-    if type(AddonCompartmentFrame.registeredAddons) == "table" then
-        for _, entry in ipairs(AddonCompartmentFrame.registeredAddons) do
-            if type(entry) == "table" then
-                if entry.func == VoidCasino_OnAddonCompartmentClick then
-                    return
-                end
-                if type(entry.text) == "string" and (string.find(entry.text, "VoidCasino", 1, true) or string.find(entry.text, "Void|rCasino", 1, true)) then
-                    return
-                end
-            end
-        end
-    end
-    AddonCompartmentFrame:RegisterAddon({
-        text         = "|cff9d4eddVoid|rCasino",
-        icon         = CFG.COMPARTMENT_ICON,
-        notCheckable = true,
-        func         = VoidCasino_OnAddonCompartmentClick,
-        funcOnEnter  = VoidCasino_OnAddonCompartmentEnter,
-        funcOnLeave  = VoidCasino_OnAddonCompartmentLeave,
-    })
 end
 
 -- ============================================================================
@@ -109,7 +88,12 @@ local function UpdateButtonPosition(angleDeg)
     if not ui.button or not Minimap then return end
     local angle = tonumber(angleDeg) or CFG.DEFAULT_ANGLE
     local rad = math.rad(angle)
-    local radius = ((Minimap:GetWidth() or 140) * 0.5) + CFG.RIM_OFFSET
+    local w = Minimap:GetWidth()
+    if not w or w <= 0 then w = 140 end
+    local mScale = (Minimap.GetEffectiveScale and Minimap:GetEffectiveScale()) or 1
+    local bScale = (ui.button.GetEffectiveScale and ui.button:GetEffectiveScale()) or 1
+    if bScale <= 0 then bScale = 1 end
+    local radius = ((w * 0.5) * (mScale / bScale)) + CFG.RIM_OFFSET
     ui.button:ClearAllPoints()
     ui.button:SetPoint("CENTER", Minimap, "CENTER", math.cos(rad) * radius, math.sin(rad) * radius)
 end
@@ -117,30 +101,42 @@ end
 local function BuildMinimapButton()
     if ui.button or not Minimap then return ui.button end
 
-    local btn = CreateFrame("Button", "VoidCasinoMinimapButton", Minimap)
+    -- Parent to UIParent so minimap button collectors scanning Minimap:GetChildren()
+    -- cannot hijack/hide this button while VoidCasino manages its own toggle.
+    local btn = CreateFrame("Button", "VoidCasinoMinimapButton", UIParent)
     btn:SetSize(32, 32)
+    btn:EnableMouse(true)
     btn:SetFrameStrata("MEDIUM")
-    btn:SetFrameLevel(8)
+    if btn.SetFixedFrameStrata then
+        btn:SetFixedFrameStrata(true)
+    end
+    btn:SetFrameLevel(20)
+    if btn.SetFixedFrameLevel then
+        btn:SetFixedFrameLevel(true)
+    end
     btn:SetClampedToScreen(true)
     btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     btn:RegisterForDrag("LeftButton")
 
     local bg = btn:CreateTexture(nil, "BACKGROUND")
     bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
-    bg:SetSize(20, 20)
-    bg:SetPoint("CENTER", 0, 1)
+    bg:SetSize(24, 24)
+    bg:SetPoint("CENTER", 0, 0)
     bg:SetVertexColor(0.06, 0.05, 0.10, 0.95)
+    btn.bg = bg
 
     local icon = btn:CreateTexture(nil, "ARTWORK")
     icon:SetTexture(CFG.SUIT_TEXTURE)
     icon:SetTexCoord(CFG.SPADE_COORDS[1], CFG.SPADE_COORDS[2], CFG.SPADE_COORDS[3], CFG.SPADE_COORDS[4])
     icon:SetSize(18, 18)
     icon:SetPoint("CENTER", 0, 0)
+    btn.icon = icon
 
     local border = btn:CreateTexture(nil, "OVERLAY")
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
     border:SetSize(54, 54)
     border:SetPoint("TOPLEFT", 0, 0)
+    btn.border = border
 
     btn:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight", "ADD")
 
@@ -157,9 +153,9 @@ local function BuildMinimapButton()
         self:SetScript("OnUpdate", function()
             local mx, my = Minimap:GetCenter()
             local cx, cy = GetCursorPosition()
-            local scale = Minimap:GetEffectiveScale() or 1
-            if not mx or not my or not cx or not cy then return end
-            cx, cy = cx / scale, cy / scale
+            local mScale = (Minimap.GetEffectiveScale and Minimap:GetEffectiveScale()) or 1
+            if not mx or not my or not cx or not cy or mScale <= 0 then return end
+            cx, cy = cx / mScale, cy / mScale
             local atanFn = math.atan2 or math.atan
             local angle = math.deg(atanFn(cy - my, cx - mx))
             if angle < 0 then angle = angle + 360 end
@@ -171,6 +167,12 @@ local function BuildMinimapButton()
     end)
 
     btn:SetScript("OnDragStop", function(self)
+        state.dragging = false
+        self:UnlockHighlight()
+        self:SetScript("OnUpdate", nil)
+    end)
+
+    btn:SetScript("OnHide", function(self)
         state.dragging = false
         self:UnlockHighlight()
         self:SetScript("OnUpdate", nil)
@@ -194,6 +196,13 @@ local function BuildMinimapButton()
         if GameTooltip then GameTooltip:Hide() end
     end)
 
+    if not state.minimapHooked and Minimap.HookScript then
+        state.minimapHooked = true
+        Minimap:HookScript("OnShow", function() MinimapMod:Refresh() end)
+        Minimap:HookScript("OnHide", function() MinimapMod:Refresh() end)
+        Minimap:HookScript("OnSizeChanged", function() MinimapMod:Refresh() end)
+    end
+
     ui.button = btn
     return btn
 end
@@ -212,6 +221,9 @@ function MinimapMod:SetPvPBadge(count)
 end
 
 function MinimapMod:Refresh()
+    if not ui.button then
+        BuildMinimapButton()
+    end
     if not ui.button then return end
     local showBtn = true
     local angle = CFG.DEFAULT_ANGLE
@@ -224,7 +236,7 @@ function MinimapMod:Refresh()
         end
     end
     UpdateButtonPosition(angle)
-    if showBtn then
+    if showBtn and Minimap and Minimap:IsShown() then
         ui.button:Show()
     else
         ui.button:Hide()
@@ -236,6 +248,5 @@ function MinimapMod:Init()
     if state.initialized then return end
     state.initialized = true
     BuildMinimapButton()
-    RegisterAddonCompartment()
     self:Refresh()
 end
