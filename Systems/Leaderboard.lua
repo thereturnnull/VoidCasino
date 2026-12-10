@@ -19,7 +19,7 @@ local MAX_SANE_CREDITS  = 1e12
 local MAX_SANE_MULT     = 1e6
 local MAX_FUTURE_SKEW   = 86400
 
-local BOARD_CODES = { "L", "P", "C", "B", "R", "K", "H", "D", "F" }
+local BOARD_CODES = { "L", "P", "C", "B", "R", "K", "H", "D", "M", "Y", "F" }
 
 local CODE_TO_GAME = {
     C = "CRASH",
@@ -28,6 +28,8 @@ local CODE_TO_GAME = {
     K = "POKER",
     H = "HILO",
     D = "CRAPS",
+    M = "MINES",
+    Y = "MINES_PAY",
 }
 
 local GAME_TO_CODE = {
@@ -37,6 +39,8 @@ local GAME_TO_CODE = {
     POKER     = "K",
     HILO      = "H",
     CRAPS     = "D",
+    MINES     = "M",
+    MINES_PAY = "Y",
 }
 
 -- Runtime Caches & Queues
@@ -113,6 +117,8 @@ local function CreateEmptyClanRecords()
         POKER     = {},
         HILO      = {},
         CRAPS     = {},
+        MINES     = {},
+        MINES_PAY = {},
     }
 end
 
@@ -132,6 +138,8 @@ local function EnsureClanRecordTables(records)
     records.POKER     = type(records.POKER) == "table" and records.POKER or {}
     records.HILO      = type(records.HILO) == "table" and records.HILO or {}
     records.CRAPS     = type(records.CRAPS) == "table" and records.CRAPS or {}
+    records.MINES     = type(records.MINES) == "table" and records.MINES or {}
+    records.MINES_PAY = type(records.MINES_PAY) == "table" and records.MINES_PAY or {}
     return records
 end
 
@@ -207,7 +215,7 @@ function ns.IsBetterGameRecord(gameId, newMult, newPay, existing)
     if not existing then return true end
     local oldMult = existing.mult or 0
     local oldPay  = existing.payout or 0
-    if gameId == "CRASH" or gameId == "HILO" then
+    if gameId == "CRASH" or gameId == "HILO" or gameId == "MINES" then
         if newMult ~= oldMult then return newMult > oldMult end
         return newPay > oldPay
     else
@@ -524,6 +532,10 @@ function ns.VerifyAndSyncGuildState()
             MergeGameEntry(activeBucket.records, info.id, myDisplay, rec.mult or 0, rec.payout or 0)
         end
     end
+    local minesPayRec = db.gameRecords and db.gameRecords.MINES_PAY
+    if minesPayRec and ((minesPayRec.mult or 0) > 0 or (minesPayRec.payout or 0) > 0) then
+        MergeGameEntry(activeBucket.records, "MINES_PAY", myDisplay, minesPayRec.mult or 0, minesPayRec.payout or 0)
+    end
 
     return true
 end
@@ -581,7 +593,7 @@ local function GetSortedBoardTop(records, feed, boardCode, limit)
             })
         end
     end
-    local isMultRanked = (gameId == "CRASH" or gameId == "HILO")
+    local isMultRanked = (gameId == "CRASH" or gameId == "HILO" or gameId == "MINES")
     table.sort(sorted, function(a, b)
         if a.mult == b.mult and a.payout == b.payout then
             return a.name < b.name
@@ -1085,6 +1097,9 @@ local function ProcessGuildCommand(strippedSender, message)
             MergeLiveEntry(activeBucket.records, displayKey, liveVal, nowTs, 0)
             MergePeakEntry(activeBucket.records, displayKey, peakVal)
             MergeGameEntry(activeBucket.records, gameId, displayKey, bestMult, bestPay)
+            if gameId == "MINES" then
+                MergeGameEntry(activeBucket.records, "MINES_PAY", displayKey, multVal, profVal)
+            end
 
             MergeFeedEntry(activeBucket.feed, {
                 game   = gameId,

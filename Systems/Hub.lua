@@ -382,6 +382,66 @@ function ns.RefreshClanDrawer()
                 row:Hide()
             end
         end
+    elseif ST.activeDrawerTab == "MINES" then
+        local multBoard = records.MINES or {}
+        local multSorted = {}
+        for playerName, rec in pairs(multBoard) do
+            if type(rec) == "table" and ((rec.mult or 0) > 0 or (rec.payout or 0) > 0) then
+                table.insert(multSorted, {
+                    name   = ns.FormatPlayerName(playerName),
+                    mult   = rec.mult or 0,
+                    payout = rec.payout or 0,
+                })
+            end
+        end
+        table.sort(multSorted, function(a, b)
+            if a.mult == b.mult and a.payout == b.payout then return a.name < b.name end
+            if a.mult == b.mult then return a.payout > b.payout end
+            return a.mult > b.mult
+        end)
+
+        for i = 1, CFG.TOP_N do
+            local row = UI.leaderboardRows[i]
+            local item = multSorted[i]
+            if item then
+                row:Show()
+                local nameColor = (item.name == myDisplay) and "|cffffffff" or "|cffd8b4fe"
+                row.left:SetText(string.format("|cff888899#%d|r %s%s|r", i, nameColor, item.name))
+                row.right:SetText(string.format("|cff9d4edd%.2fx|r |cff888899(+%.0f)|r", item.mult, item.payout))
+            else
+                row:Hide()
+            end
+        end
+
+        local payBoard = records.MINES_PAY or {}
+        local paySorted = {}
+        for playerName, rec in pairs(payBoard) do
+            if type(rec) == "table" and ((rec.mult or 0) > 0 or (rec.payout or 0) > 0) then
+                table.insert(paySorted, {
+                    name   = ns.FormatPlayerName(playerName),
+                    mult   = rec.mult or 0,
+                    payout = rec.payout or 0,
+                })
+            end
+        end
+        table.sort(paySorted, function(a, b)
+            if a.payout == b.payout and a.mult == b.mult then return a.name < b.name end
+            if a.payout == b.payout then return a.mult > b.mult end
+            return a.payout > b.payout
+        end)
+
+        for i = 1, CFG.TOP_N do
+            local row = UI.clanFeedRows[i]
+            local item = paySorted[i]
+            if item then
+                row:Show()
+                local nameColor = (item.name == myDisplay) and "|cffffffff" or "|cffd8b4fe"
+                row.left:SetText(string.format("|cff888899#%d|r %s%s|r", i, nameColor, item.name))
+                row.right:SetText(string.format("|cff9d4edd+%.0f|r |cff888899(%.2fx)|r", item.payout, item.mult))
+            else
+                row:Hide()
+            end
+        end
     else
         local board = records[ST.activeDrawerTab] or {}
         local sorted = {}

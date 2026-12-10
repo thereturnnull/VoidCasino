@@ -20,6 +20,7 @@ ns.GameOrder = {
     { id = "POKER",     label = "Video Poker", tag = "Poker" },
     { id = "HILO",      label = "Hi-Lo",       tag = "HiLo" },
     { id = "CRAPS",     label = "Craps",       tag = "Craps" },
+    { id = "MINES",     label = "Mines",       tag = "Mines" },
 }
 
 ns.LeaderboardTabs = {
@@ -30,6 +31,7 @@ ns.LeaderboardTabs = {
     { id = "POKER",     short = "Poker", title = "Video Poker — Biggest Win",   feedTitle = "Recent Video Poker Wins" },
     { id = "HILO",      short = "HiLo",  title = "Hi-Lo — Highest Multiplier",  feedTitle = "Recent Hi-Lo Wins" },
     { id = "CRAPS",     short = "Craps", title = "Craps — Biggest Win",         feedTitle = "Recent Craps Wins" },
+    { id = "MINES",     short = "Mines", title = "Mines — Highest Multiplier",  feedTitle = "Mines — Biggest Payout" },
 }
 
 ns.Games    = ns.Games or {}
@@ -49,6 +51,7 @@ function ns.NormalizeGameId(raw)
     if up == "POKER" or up == "VIDEO POKER" then return "POKER" end
     if up == "HILO" or up == "HI-LO" or up == "HI LO" then return "HILO" end
     if up == "CRAPS" or up == "DICE" then return "CRAPS" end
+    if up == "MINES" or up == "MINE" or up == "MINESWEEPER" then return "MINES" end
     return "CRASH"
 end
 
@@ -68,6 +71,8 @@ local function CreateEmptyGameRecords()
         POKER     = { mult = 0, payout = 0 },
         HILO      = { mult = 0, payout = 0 },
         CRAPS     = { mult = 0, payout = 0 },
+        MINES     = { mult = 0, payout = 0 },
+        MINES_PAY = { mult = 0, payout = 0 },
     }
 end
 
@@ -79,6 +84,9 @@ function ns.EnsureGameRecords(targetDb)
         if type(targetDb.gameRecords[info.id]) ~= "table" then
             targetDb.gameRecords[info.id] = { mult = 0, payout = 0 }
         end
+    end
+    if type(targetDb.gameRecords.MINES_PAY) ~= "table" then
+        targetDb.gameRecords.MINES_PAY = { mult = 0, payout = 0 }
     end
 end
 
@@ -372,6 +380,15 @@ function ns.RecordGameOutcome(gameRaw, won, betAmt, multVal, profitVal, shortHas
                 payout = profitVal,
             }
         end
+        if gameId == "MINES" then
+            local curPayBest = db.gameRecords.MINES_PAY
+            if ns.IsBetterGameRecord and ns.IsBetterGameRecord("MINES_PAY", multVal, profitVal, curPayBest) then
+                db.gameRecords.MINES_PAY = {
+                    mult   = multVal,
+                    payout = profitVal,
+                }
+            end
+        end
     else
         db.losses = (db.losses or 0) + 1
         db.netProfit = math.floor(((db.netProfit or 0) - betAmt) * 100 + 0.5) / 100
@@ -536,6 +553,8 @@ EventFrame:SetScript("OnEvent", function(self, event, ...)
                     pokerPersonalLog = {},
                     crapsHistory     = {},
                     crapsPersonalLog = {},
+                    minesHistory     = {},
+                    minesPersonalLog = {},
                     betLog           = {},
                 }
             end
@@ -560,6 +579,8 @@ EventFrame:SetScript("OnEvent", function(self, event, ...)
             VoidCasinoDB.pokerPersonalLog = VoidCasinoDB.pokerPersonalLog or {}
             VoidCasinoDB.crapsHistory     = VoidCasinoDB.crapsHistory or {}
             VoidCasinoDB.crapsPersonalLog = VoidCasinoDB.crapsPersonalLog or {}
+            VoidCasinoDB.minesHistory     = VoidCasinoDB.minesHistory or {}
+            VoidCasinoDB.minesPersonalLog = VoidCasinoDB.minesPersonalLog or {}
             VoidCasinoDB.betLog           = VoidCasinoDB.betLog or {}
 
             ns.EnsureGameRecords(VoidCasinoDB)
