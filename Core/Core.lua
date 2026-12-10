@@ -419,7 +419,7 @@ function ns.RecordGameOutcome(gameRaw, won, betAmt, multVal, profitVal, shortHas
     if ns.RefreshHub then ns.RefreshHub() end
 end
 
-function ns.RecordPvPOutcome(modeId, modeTag, opponentDisplay, won, isDraw, wagerAmt, shortHash)
+function ns.RecordPvPOutcome(modeId, modeTag, opponentDisplay, won, isDraw, wagerAmt, shortHash, payoutAmt, playerCount)
     local db = ns.db
     if not db then return end
     ns.EnsurePvPData(db)
@@ -431,8 +431,11 @@ function ns.RecordPvPOutcome(modeId, modeTag, opponentDisplay, won, isDraw, wage
     end
 
     local stats = db.pvpStats
-    local oppName = ns.FormatPlayerName(opponentDisplay or "Opponent")
+    local pCount = math.max(2, math.floor(tonumber(playerCount) or 2))
+    local oppName = (pCount > 2) and string.format("%d-Player Pod", pCount) or ns.FormatPlayerName(opponentDisplay or "Opponent")
     local hash = shortHash or string.sub(ns.GenerateRoundHash(wager), 1, 16)
+    local totalPayout = won and (tonumber(payoutAmt) or (wager * 2)) or (isDraw and wager or 0)
+    local winProfit = won and math.max(0, math.floor((totalPayout - wager) * 100 + 0.5) / 100) or 0
 
     if isDraw then
         stats.draws = (stats.draws or 0) + 1
@@ -443,8 +446,8 @@ function ns.RecordPvPOutcome(modeId, modeTag, opponentDisplay, won, isDraw, wage
         if stats.streak > (stats.bestStreak or 0) then
             stats.bestStreak = stats.streak
         end
-        db.netProfit = math.floor(((db.netProfit or 0) + wager) * 100 + 0.5) / 100
-        stats.netProfit = math.floor(((stats.netProfit or 0) + wager) * 100 + 0.5) / 100
+        db.netProfit = math.floor(((db.netProfit or 0) + winProfit) * 100 + 0.5) / 100
+        stats.netProfit = math.floor(((stats.netProfit or 0) + winProfit) * 100 + 0.5) / 100
         if db.credits > (db.peakBalance or 0) then
             db.peakBalance = db.credits
         end
@@ -460,18 +463,19 @@ function ns.RecordPvPOutcome(modeId, modeTag, opponentDisplay, won, isDraw, wage
     if math.abs(stats.netProfit or 0) < 0.005 then stats.netProfit = 0 end
 
     local entry = {
-        game     = modeId,
-        tag      = modeTag or "PvP",
-        player   = ns.GetMyFormattedName(),
-        opponent = oppName,
-        isSelf   = true,
-        isPvP    = true,
-        bet      = wager,
-        mult     = won and 2.0 or (isDraw and 1.0 or 0.0),
-        profit   = won and wager or 0,
-        won      = won and true or false,
-        isDraw   = isDraw and true or false,
-        hash     = hash,
+        game        = modeId,
+        tag         = modeTag or "PvP",
+        player      = ns.GetMyFormattedName(),
+        opponent    = oppName,
+        playerCount = pCount,
+        isSelf      = true,
+        isPvP       = true,
+        bet         = wager,
+        mult        = won and (totalPayout / wager) or (isDraw and 1.0 or 0.0),
+        profit      = winProfit,
+        won         = won and true or false,
+        isDraw      = isDraw and true or false,
+        hash        = hash,
     }
 
     table.insert(db.betLog, 1, entry)
@@ -568,12 +572,22 @@ EventFrame:SetScript("OnEvent", function(self, event, ...)
                 local esc = VoidCasinoDB.activePvpEscrow
                 VoidCasinoDB.activePvpEscrow = nil
                 if (esc.wager or 0) > 0 then
-                    ns.RecordPvPOutcome(esc.modeId or "PVP", esc.modeTag or "PvP", esc.opponent or "Opponent", false, false, esc.wager, esc.hash)
-                    DEFAULT_CHAT_FRAME:AddMessage(string.format(
-                        "|cffe63946[VoidCasino PvP]|r Abandoned match vs %s settled as forfeit loss (|cffffffff%.2f C|r).",
-                        ns.FormatPlayerName(esc.opponent or "Opponent"),
-                        esc.wager
-                    ))
+                    local pCount = math.max(2, math.floor(tonumber(esc.playerCount) or 2))
+                    ns.RecordPvPOutcome(esc.modeId or "PVP", esc.modeTag or "PvP", esc.opponent or "Opponent", false, false, esc.wager, esc.hash, nil, pCount)
+                    if pCount > 2 then
+                        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                            "|cffe63946[VoidCasino PvP]|r Abandoned %d-player %s match settled as forfeit loss (|cffffffff%.2f C|r).",
+                            pCount,
+                            tostring(esc.modeTag or esc.modeId or "PvP"),
+                            esc.wager
+                        ))
+                    else
+                        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                            "|cffe63946[VoidCasino PvP]|r Abandoned match vs %s settled as forfeit loss (|cffffffff%.2f C|r).",
+                            ns.FormatPlayerName(esc.opponent or "Opponent"),
+                            esc.wager
+                        ))
+                    end
                 end
             end
 

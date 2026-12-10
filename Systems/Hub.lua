@@ -274,8 +274,12 @@ function ns.RefreshHub()
             row.hash:SetText("|cff555566" .. (entry.hash or "") .. "|r")
             if entry.isPvP then
                 local modeTag = "|cff9d4edd[" .. (entry.tag or "PvP") .. "]|r "
-                local oppName = ns.FormatPlayerName(entry.opponent or "Opponent")
-                row.player:SetText(string.format("%s|cffffffffYou|r |cff888899vs|r |cffd8b4fe%s|r   |cffb57edcC|r %.2f", modeTag, oppName, entry.bet or 0))
+                if entry.playerCount and entry.playerCount > 2 then
+                    row.player:SetText(string.format("%s|cffffffffYou|r |cff888899(%dP Pod)|r   |cffb57edcC|r %.2f", modeTag, entry.playerCount, entry.bet or 0))
+                else
+                    local oppName = ns.FormatPlayerName(entry.opponent or "Opponent")
+                    row.player:SetText(string.format("%s|cffffffffYou|r |cff888899vs|r |cffd8b4fe%s|r   |cffb57edcC|r %.2f", modeTag, oppName, entry.bet or 0))
+                end
                 if entry.isDraw then
                     row.bgTex:SetColorTexture(unpack(COLORS.goldDim))
                     row.outcome:SetText("|cfff5c747DRAW   0.00|r")
@@ -463,11 +467,11 @@ function ns.SelectPvPView(viewId)
         activePvPView = nil
     end
 
-    -- Prevent leaving an active match for a different PvP mode tab (allow Lobby inspection or active mode)
-    if ns.PvP and ns.PvP.IsBusy and ns.PvP:IsBusy() then
+    -- Prevent leaving an active match or staging room for a different PvP mode tab (allow Lobby inspection or active mode)
+    if ns.PvP and (ns.PvP:IsBusy() or (ns.PvP.IsInMPRoom and ns.PvP:IsInMPRoom())) then
         local activeMatch = ns.PvP:GetActiveMatch()
         if activeMatch and viewId ~= "LOBBY" and viewId ~= activeMatch.modeId then
-            DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Finish or forfeit your active match before switching PvP modes.")
+            DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino PvP]|r Finish, leave, or forfeit your active PvP room before switching PvP modes.")
             return
         end
     end
