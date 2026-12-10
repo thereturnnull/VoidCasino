@@ -1457,10 +1457,13 @@ function PvP:RefreshUI()
             row.offerId = tbl.id
             row.isMP = tbl.isMP
             if tbl.isMP then
-                local paramTag = (mod and mod.supportsMineCount)
-                    and string.format("%dM", SanitizeMineCount(tbl.mineCount))
-                    or FormatCapShort(tbl.startCap)
-                row.left:SetText(string.format("|cff9d4edd[%s]|r |cffffffff%s|r  |cffd8b4fe%s|r |cff888899(%d/%d·%s)|r",
+                local paramTag = ""
+                if mod and mod.supportsMineCount then
+                    paramTag = "·" .. string.format("%dM", SanitizeMineCount(tbl.mineCount))
+                elseif mod and mod.supportsStartCap then
+                    paramTag = "·" .. FormatCapShort(tbl.startCap)
+                end
+                row.left:SetText(string.format("|cff9d4edd[%s]|r |cffffffff%s|r  |cffd8b4fe%s|r |cff888899(%d/%d%s)|r",
                     chTag, tbl.hostDisplay, mod and mod.tag or tbl.modeId,
                     tbl.playerCount, tbl.maxPlayers, paramTag))
             else
