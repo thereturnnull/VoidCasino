@@ -19,6 +19,7 @@ ns.GameOrder = {
     { id = "ROULETTE",  label = "Roulette",    tag = "Roul" },
     { id = "POKER",     label = "Video Poker", tag = "Poker" },
     { id = "HILO",      label = "Hi-Lo",       tag = "HiLo" },
+    { id = "CRAPS",     label = "Craps",       tag = "Craps" },
 }
 
 ns.LeaderboardTabs = {
@@ -28,6 +29,7 @@ ns.LeaderboardTabs = {
     { id = "ROULETTE",  short = "Roul",  title = "Roulette — Biggest Spin Win", feedTitle = "Recent Roulette Wins" },
     { id = "POKER",     short = "Poker", title = "Video Poker — Biggest Win",   feedTitle = "Recent Video Poker Wins" },
     { id = "HILO",      short = "HiLo",  title = "Hi-Lo — Highest Multiplier",  feedTitle = "Recent Hi-Lo Wins" },
+    { id = "CRAPS",     short = "Craps", title = "Craps — Biggest Win",         feedTitle = "Recent Craps Wins" },
 }
 
 ns.Games    = ns.Games or {}
@@ -46,6 +48,7 @@ function ns.NormalizeGameId(raw)
     if up == "ROUL" or up == "ROULETTE" then return "ROULETTE" end
     if up == "POKER" or up == "VIDEO POKER" then return "POKER" end
     if up == "HILO" or up == "HI-LO" or up == "HI LO" then return "HILO" end
+    if up == "CRAPS" or up == "DICE" then return "CRAPS" end
     return "CRASH"
 end
 
@@ -64,6 +67,7 @@ local function CreateEmptyGameRecords()
         ROULETTE  = { mult = 0, payout = 0 },
         POKER     = { mult = 0, payout = 0 },
         HILO      = { mult = 0, payout = 0 },
+        CRAPS     = { mult = 0, payout = 0 },
     }
 end
 
@@ -518,6 +522,8 @@ EventFrame:SetScript("OnEvent", function(self, event, ...)
                     roulHistory      = {},
                     roulPersonalLog  = {},
                     pokerPersonalLog = {},
+                    crapsHistory     = {},
+                    crapsPersonalLog = {},
                     betLog           = {},
                 }
             end
@@ -540,6 +546,8 @@ EventFrame:SetScript("OnEvent", function(self, event, ...)
             VoidCasinoDB.roulHistory      = VoidCasinoDB.roulHistory or {}
             VoidCasinoDB.roulPersonalLog  = VoidCasinoDB.roulPersonalLog or {}
             VoidCasinoDB.pokerPersonalLog = VoidCasinoDB.pokerPersonalLog or {}
+            VoidCasinoDB.crapsHistory     = VoidCasinoDB.crapsHistory or {}
+            VoidCasinoDB.crapsPersonalLog = VoidCasinoDB.crapsPersonalLog or {}
             VoidCasinoDB.betLog           = VoidCasinoDB.betLog or {}
 
             ns.EnsureGameRecords(VoidCasinoDB)

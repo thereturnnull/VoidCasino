@@ -703,7 +703,7 @@ function ns.BuildHub()
 
     -- 5. Pop-Out Guild Leaderboard & Per-Game Filter Side Drawer
     ClanDrawer = CreateFrame("Frame", "VoidCasinoClanDrawer", MainFrame)
-    ClanDrawer:SetSize(276, 600)
+    ClanDrawer:SetSize(300, 600)
     ClanDrawer:SetPoint("TOPLEFT", MainFrame, "TOPRIGHT", 6, 0)
     ns.StyleBox(ClanDrawer, COLORS.bgMain, COLORS.border)
     ClanDrawer:Hide()
@@ -741,7 +741,7 @@ function ns.BuildHub()
     DrawerTabBar:SetHeight(24)
 
     local dGap = 2
-    local dTabW = math.floor((256 - (dGap * (#ns.LeaderboardTabs - 1))) / #ns.LeaderboardTabs)
+    local dTabW = math.floor((280 - (dGap * (#ns.LeaderboardTabs - 1))) / #ns.LeaderboardTabs)
     for i, tab in ipairs(ns.LeaderboardTabs) do
         local btn = ns.CreateCustomButton(DrawerTabBar, dTabW, 22, tab.short, false)
         btn.label:SetFontObject("GameFontHighlightSmall")

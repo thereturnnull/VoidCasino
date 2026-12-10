@@ -7,7 +7,7 @@ local ADDON_NAME, ns = ...
 
 ns.ADDON_NAME  = ADDON_NAME
 ns.ADDON_PREFIX = "VOIDCASINO"
-ns.VERSION     = "2.7.1"
+ns.VERSION     = "2.8.0"
 
 -- Palette: Deep Obsidian, Dark Slate, Neon Purple & Semantic Accents
 ns.COLORS = {

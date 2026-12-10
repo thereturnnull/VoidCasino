@@ -19,7 +19,7 @@ local MAX_SANE_CREDITS  = 1e12
 local MAX_SANE_MULT     = 1e6
 local MAX_FUTURE_SKEW   = 86400
 
-local BOARD_CODES = { "L", "P", "C", "B", "R", "K", "H", "F" }
+local BOARD_CODES = { "L", "P", "C", "B", "R", "K", "H", "D", "F" }
 
 local CODE_TO_GAME = {
     C = "CRASH",
@@ -27,6 +27,7 @@ local CODE_TO_GAME = {
     R = "ROULETTE",
     K = "POKER",
     H = "HILO",
+    D = "CRAPS",
 }
 
 local GAME_TO_CODE = {
@@ -35,6 +36,7 @@ local GAME_TO_CODE = {
     ROULETTE  = "R",
     POKER     = "K",
     HILO      = "H",
+    CRAPS     = "D",
 }
 
 -- Runtime Caches & Queues
@@ -110,6 +112,7 @@ local function CreateEmptyClanRecords()
         ROULETTE  = {},
         POKER     = {},
         HILO      = {},
+        CRAPS     = {},
     }
 end
 
@@ -128,6 +131,7 @@ local function EnsureClanRecordTables(records)
     records.ROULETTE  = type(records.ROULETTE) == "table" and records.ROULETTE or {}
     records.POKER     = type(records.POKER) == "table" and records.POKER or {}
     records.HILO      = type(records.HILO) == "table" and records.HILO or {}
+    records.CRAPS     = type(records.CRAPS) == "table" and records.CRAPS or {}
     return records
 end
 
@@ -1017,12 +1021,18 @@ local function ProcessGuildCommand(strippedSender, message)
         if ns.RefreshClanDrawer then ns.RefreshClanDrawer() end
 
     elseif cmd == "SYNC_REP" then
-        local liveStr, peakStr, cPair, bPair, rPair, pPair, hPair, customDisplay =
-            string.match(rest, "^([^:]+):([^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):?(.*)$")
+        local liveStr, peakStr, cPair, bPair, rPair, pPair, hPair, dPair, customDisplay =
+            string.match(rest, "^([^:]+):([^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):?(.*)$")
+        if not liveStr then
+            liveStr, peakStr, cPair, bPair, rPair, pPair, hPair, customDisplay =
+                string.match(rest, "^([^:]+):([^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):?(.*)$")
+            dPair = nil
+        end
         if not liveStr then
             liveStr, peakStr, cPair, bPair, rPair, pPair, customDisplay =
                 string.match(rest, "^([^:]+):([^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):([^:,]+,[^:]+):?(.*)$")
             hPair = nil
+            dPair = nil
         end
         if not liveStr then return end
 
@@ -1040,6 +1050,7 @@ local function ProcessGuildCommand(strippedSender, message)
             ROULETTE  = rPair,
             POKER     = pPair,
             HILO      = hPair,
+            CRAPS     = dPair,
         }
         for gid, pairStr in pairs(pairsMap) do
             if pairStr then
@@ -1200,8 +1211,9 @@ function ns.BroadcastMyBestRecords()
     local r = db.gameRecords.ROULETTE
     local p = db.gameRecords.POKER
     local h = db.gameRecords.HILO
+    local d = db.gameRecords.CRAPS
     local msg = string.format(
-        "SYNC_REP:%.2f:%.2f:%.2f,%.2f:%.2f,%.2f:%.2f,%.2f:%.2f,%.2f:%.2f,%.2f:%s",
+        "SYNC_REP:%.2f:%.2f:%.2f,%.2f:%.2f,%.2f:%.2f,%.2f:%.2f,%.2f:%.2f,%.2f:%.2f,%.2f:%s",
         db.credits or 0,
         db.peakBalance or ns.STARTING_CREDITS,
         c.mult or 0, c.payout or 0,
@@ -1209,6 +1221,7 @@ function ns.BroadcastMyBestRecords()
         r.mult or 0, r.payout or 0,
         p.mult or 0, p.payout or 0,
         h.mult or 0, h.payout or 0,
+        d.mult or 0, d.payout or 0,
         myDisplay
     )
     ns.SendGuildPacket(msg)
