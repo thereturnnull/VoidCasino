@@ -9,10 +9,25 @@ local COLORS = ns.COLORS
 local Crash = {}
 
 -- Constants
-local COUNTDOWN_TIME   = 4.0
-local CRASH_HOLD_TIME  = 3.0
-local CURVE_SEGMENTS   = 48
-local NUM_TICKER_PILLS = 11
+local CFG = {
+    HOUSE_EDGE_PCT   = 1,
+    MIN_CASHOUT      = 1.01,
+    MAX_MULT         = 10000.00,
+    COUNTDOWN_TIME   = 4.0,
+    CRASH_HOLD_TIME  = 3.0,
+    CURVE_SEGMENTS   = 48,
+    NUM_TICKER_PILLS = 11,
+}
+
+local function FormatComma(n)
+    local s = tostring(math.floor(tonumber(n) or 0))
+    local k
+    while true do
+        s, k = string.gsub(s, "^(-?%d+)(%d%d%d)", "%1,%2")
+        if k == 0 then break end
+    end
+    return s
+end
 
 -- Runtime State
 local CrashFrame
@@ -41,14 +56,15 @@ local GridLabelsX = {}
 local TickerPills = {}
 local PersonalRows = {}
 
--- Authentic Crash Distribution (1% House Edge, Instant 1.00x + Heavy Tail)
+-- Authentic Crash Distribution (CFG.HOUSE_EDGE_PCT House Edge, Instant 1.00x + Heavy Tail)
 local function RollAuthenticCrashPoint()
+    local edge = (CFG.HOUSE_EDGE_PCT or 1) / 100
     local u = ns.NextRandomFloat()
-    if u < 0.01 then return 1.00 end
-    local raw = 0.99 / (1.0 - u)
+    if u < edge then return 1.00 end
+    local raw = (1.0 - edge) / (1.0 - u)
     local floored = math.floor(raw * 100) / 100
     if floored < 1.00 then floored = 1.00 end
-    if floored > 10000.00 then floored = 10000.00 end
+    if floored > CFG.MAX_MULT then floored = CFG.MAX_MULT end
     return floored
 end
 
@@ -74,7 +90,7 @@ end
 local function TriggerCashout(targetMult)
     if activeBet <= 0 or cashedOut then return end
     local mult = targetMult or currentMultiplier
-    if mult < 1.01 then return end
+    if mult < CFG.MIN_CASHOUT then return end
     cashedOut = true
     cashoutMult = mult
     local payout = math.floor(activeBet * cashoutMult * 100 + 1e-6) / 100
@@ -105,7 +121,7 @@ end
 
 local function StartCountdown()
     state = "COUNTDOWN"
-    stateTimer = COUNTDOWN_TIME
+    stateTimer = CFG.COUNTDOWN_TIME
     crashedElapsedTime = 0
     currentMultiplier = 1.00
 
@@ -129,7 +145,7 @@ end
 local function CrashRound()
     state = "CRASHED"
     crashedElapsedTime = GetExactTimeForMultiplier(crashPoint)
-    stateTimer = CRASH_HOLD_TIME
+    stateTimer = CFG.CRASH_HOLD_TIME
     currentMultiplier = crashPoint
 
     local lostBet = (activeBet > 0 and not cashedOut) and activeBet or 0
@@ -184,7 +200,7 @@ local function UpdateGraphVisuals(elapsedRoundTime, isCrashed)
     end
 
     if state == "COUNTDOWN" then
-        for i = 1, CURVE_SEGMENTS do CurveLines[i]:Hide() end
+        for i = 1, CFG.CURVE_SEGMENTS do CurveLines[i]:Hide() end
         DotTex:Hide()
         return
     end
@@ -192,7 +208,7 @@ local function UpdateGraphVisuals(elapsedRoundTime, isCrashed)
     local lineColor = isCrashed and COLORS.crashRed or COLORS.purpleBright
 
     if elapsedRoundTime <= 0.001 then
-        for i = 1, CURVE_SEGMENTS do CurveLines[i]:Hide() end
+        for i = 1, CFG.CURVE_SEGMENTS do CurveLines[i]:Hide() end
         DotTex:ClearAllPoints()
         DotTex:SetPoint("CENTER", GraphFrame, "BOTTOMLEFT", startX, startY)
         DotTex:SetColorTexture(unpack(lineColor))
@@ -206,10 +222,10 @@ local function UpdateGraphVisuals(elapsedRoundTime, isCrashed)
     local tipSpanX = math.max(4.0, w * progressX)
     local tipSpanY = math.max(1.5, h * progressY)
 
-    local activeSegs = math.max(1, math.min(CURVE_SEGMENTS, math.floor(tipSpanX / 5)))
+    local activeSegs = math.max(1, math.min(CFG.CURVE_SEGMENTS, math.floor(tipSpanX / 5)))
     local lastX, lastY = startX, startY
 
-    for i = 1, CURVE_SEGMENTS do
+    for i = 1, CFG.CURVE_SEGMENTS do
         local seg = CurveLines[i]
         if i <= activeSegs then
             local frac1 = (i - 1) / activeSegs
@@ -257,7 +273,7 @@ local function OnUpdateTick(self, elapsed)
 
         if activeBet > 0 and not cashedOut and autoCashoutEnabled then
             local target = tonumber(CashoutInput:GetText()) or 2.00
-            if target >= 1.01 and currentMultiplier >= target and crashPoint >= target then
+            if target >= CFG.MIN_CASHOUT and currentMultiplier >= target and crashPoint >= target then
                 TriggerCashout(target)
             end
         end
@@ -278,8 +294,8 @@ local function OnUpdateTick(self, elapsed)
         end
 
         if activeBet > 0 and not cashedOut then
-            if currentMultiplier < 1.01 then
-                MainActionText:SetText("Cash Out (1.01x+)")
+            if currentMultiplier < CFG.MIN_CASHOUT then
+                MainActionText:SetText(string.format("Cash Out (%.2fx+)", CFG.MIN_CASHOUT))
             else
                 MainActionText:SetText(string.format("Cash Out (%.2f)", activeBet * currentMultiplier))
             end
@@ -311,7 +327,7 @@ function Crash:Refresh()
     local db = ns.db
     if not CrashFrame or not db then return end
 
-    for i = 1, NUM_TICKER_PILLS do
+    for i = 1, CFG.NUM_TICKER_PILLS do
         local pill = TickerPills[i]
         local val = db.crashHistory[i]
         if val then
@@ -351,8 +367,8 @@ function Crash:Refresh()
         if activeBet > 0 and not cashedOut then
             MainActionBtn.customCol = {0.62, 0.31, 0.87, 1}
             MainActionBtn.bgTex:SetColorTexture(0.62, 0.31, 0.87, 1)
-            if currentMultiplier < 1.01 then
-                MainActionText:SetText("Cash Out (1.01x+)")
+            if currentMultiplier < CFG.MIN_CASHOUT then
+                MainActionText:SetText(string.format("Cash Out (%.2fx+)", CFG.MIN_CASHOUT))
             else
                 MainActionText:SetText(string.format("Cash Out (%.2f)", activeBet * currentMultiplier))
             end
@@ -386,6 +402,8 @@ function Crash:Refresh()
             MainActionText:SetText("Bet (Next Round)")
         end
     end
+
+    if ns.RefreshRulesPopoverIfShown then ns.RefreshRulesPopoverIfShown() end
 end
 
 function Crash:OnShow()
@@ -401,6 +419,31 @@ end
 
 function Crash:OnHide()
     queuedBet = false
+end
+
+function Crash:GetRules()
+    local rtp = 100 - CFG.HOUSE_EDGE_PCT
+    local autoTarget = tonumber(CashoutInput and CashoutInput:GetText()) or 2.00
+    return {
+        title    = "CRASH",
+        subtitle = string.format("%g%% House Edge (%g%% RTP) • Max %sx", CFG.HOUSE_EDGE_PCT, rtp, FormatComma(CFG.MAX_MULT)),
+        howTo    = {
+            "Place a bet during the countdown (or queue your bet for the next round).",
+            "Watch the multiplier climb and click Cash Out before the curve crashes.",
+            "Enable Cash Out At (x) or Auto Bet to automate targets across rounds.",
+        },
+        rules    = {
+            { label = "House Edge / RTP", value = string.format("%g%% Edge (%g%% RTP)", CFG.HOUSE_EDGE_PCT, rtp) },
+            { label = "Instant Crash",    value = string.format("%g%% chance @ 1.00x", CFG.HOUSE_EDGE_PCT) },
+            { label = "Min Cash Out",     value = string.format("%.2fx", CFG.MIN_CASHOUT) },
+            { label = "Max Multiplier",   value = string.format("%sx", FormatComma(CFG.MAX_MULT)) },
+            { label = "Round Countdown",  value = string.format("%.1fs", CFG.COUNTDOWN_TIME) },
+        },
+        live     = {
+            { label = "Auto Cash-Out", value = autoCashoutEnabled and string.format("On @ %.2fx", autoTarget) or "Off" },
+            { label = "Auto Bet",      value = autoBetEnabled and "On" or "Off" },
+        },
+    }
 end
 
 function Crash:Build(parent)
@@ -499,6 +542,7 @@ function Crash:Build(parent)
 
     local coContainer = ns.CreateToggleSwitch(LeftPanel, "Cash Out At (x)", function(val)
         autoCashoutEnabled = val
+        if ns.RefreshRulesPopoverIfShown then ns.RefreshRulesPopoverIfShown() end
     end)
     coContainer:SetPoint("TOPLEFT", 12, -118)
 
@@ -518,6 +562,7 @@ function Crash:Build(parent)
 
     local abContainer = ns.CreateToggleSwitch(LeftPanel, "Auto Bet Each Round", function(val)
         autoBetEnabled = val
+        if ns.RefreshRulesPopoverIfShown then ns.RefreshRulesPopoverIfShown() end
     end)
     abContainer:SetPoint("TOPLEFT", 12, -148)
 
@@ -556,7 +601,7 @@ function Crash:Build(parent)
     TickerBar:SetHeight(22)
     TickerBar:SetClipsChildren(true)
 
-    for i = 1, NUM_TICKER_PILLS do
+    for i = 1, CFG.NUM_TICKER_PILLS do
         local pill = CreateFrame("Frame", nil, TickerBar)
         pill:SetSize(44, 20)
         pill:SetPoint("LEFT", (i - 1) * 48, 0)
@@ -597,7 +642,7 @@ function Crash:Build(parent)
     SubStatusText:SetPoint("TOP", BigMultText, "BOTTOM", 0, -6)
     SubStatusText:SetText("WAITING FOR NEXT ROUND")
 
-    for i = 1, CURVE_SEGMENTS do
+    for i = 1, CFG.CURVE_SEGMENTS do
         local line = GraphFrame:CreateLine(nil, "ARTWORK")
         line:SetThickness(2.8)
         line:Hide()

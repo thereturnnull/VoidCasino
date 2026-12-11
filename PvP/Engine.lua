@@ -19,6 +19,12 @@ local CFG = {
     MAX_INCOMING              = 3,
     MAX_OPEN_TABLES           = 5,
     TICK_CADENCE              = 0.5,
+    START_CAP_MIN             = 2,
+    START_CAP_MAX             = 1000000,
+    START_CAP_DEFAULT         = 10000,
+    MINE_COUNT_MIN            = 1,
+    MINE_COUNT_MAX            = 12,
+    MINE_COUNT_DEFAULT        = 4,
 }
 
 local state = {
@@ -116,15 +122,15 @@ local function FormatWagerText(wager)
 end
 
 local function SanitizeStartCap(raw)
-    local n = math.floor(tonumber(raw) or 10000)
-    if n ~= n or n == math.huge then n = 10000 end
-    if n < 2 then n = 2 end
-    if n > 1000000 then n = 1000000 end
+    local n = math.floor(tonumber(raw) or CFG.START_CAP_DEFAULT)
+    if n ~= n or n == math.huge then n = CFG.START_CAP_DEFAULT end
+    if n < CFG.START_CAP_MIN then n = CFG.START_CAP_MIN end
+    if n > CFG.START_CAP_MAX then n = CFG.START_CAP_MAX end
     return n
 end
 
 local function FormatCapShort(cap)
-    local n = tonumber(cap) or 10000
+    local n = tonumber(cap) or CFG.START_CAP_DEFAULT
     if n >= 1000000 and (n % 1000000 == 0) then
         return string.format("%dM", n / 1000000)
     elseif n >= 1000 and (n % 1000 == 0) then
@@ -134,10 +140,10 @@ local function FormatCapShort(cap)
 end
 
 local function SanitizeMineCount(raw)
-    local n = math.floor(tonumber(raw) or 4)
-    if n ~= n or n == math.huge then n = 4 end
-    if n < 1 then n = 1 end
-    if n > 12 then n = 12 end
+    local n = math.floor(tonumber(raw) or CFG.MINE_COUNT_DEFAULT)
+    if n ~= n or n == math.huge then n = CFG.MINE_COUNT_DEFAULT end
+    if n < CFG.MINE_COUNT_MIN then n = CFG.MINE_COUNT_MIN end
+    if n > CFG.MINE_COUNT_MAX then n = CFG.MINE_COUNT_MAX end
     return n
 end
 
@@ -156,6 +162,7 @@ local function CanonicalKey(rawName)
     return string.lower(string.match(stripped, "^%s*(.-)%s*$") or "")
 end
 
+PvP.CFG                  = CFG
 PvP.NextUniqueId         = NextUniqueId
 PvP.GetModeInfo          = GetModeInfo
 PvP.FormatWagerText      = FormatWagerText
@@ -1217,7 +1224,10 @@ function PvP:BuildMatchShell(parent, modeInfo)
             end
         else
             titleText:SetText(string.format("|cff9d4edd%s|r  |cff888899— No Active Match|r", modeInfo.label))
-            seedText:SetText("|cff888899" .. (modeInfo.rulesSummary or "Challenge a friend or post an open table in the PvP Lobby.") .. "|r")
+            local summary = (modeInfo.GetRulesSummary and modeInfo:GetRulesSummary())
+                or modeInfo.rulesSummary
+                or "Challenge a friend or post an open table in the PvP Lobby."
+            seedText:SetText("|cff888899" .. summary .. "|r")
             pingText:SetText(modeInfo.isPlaceholder and "|cfff5c747Coming Soon|r" or "|cff888899Standby|r")
             forfeitBtn:Hide()
             leaveBtn:Hide()
@@ -1239,6 +1249,9 @@ end
 local function SelectLobbyMode(modeId)
     state.selectedMode = modeId
     PvP:RefreshUI()
+    if ns.RefreshRulesPopoverIfShown then
+        ns.RefreshRulesPopoverIfShown()
+    end
 end
 
 local function SelectOpenChannel(chan)
@@ -1275,6 +1288,7 @@ function PvP:RefreshUI()
         local mod = ns.PvPModes[info.id]
         if mod and mod.Refresh then mod:Refresh() end
     end
+    if ns.RefreshRulesPopoverIfShown then ns.RefreshRulesPopoverIfShown() end
 
     if not ui.lobby or not ui.lobby:IsShown() then return end
 
@@ -1891,6 +1905,53 @@ function PvP:BuildLobby(parent)
             PvP:CancelOutgoing()
         end
     end)
+
+function PvP:GetSelectedMode()
+    return state.selectedMode
+end
+
+function PvP:GetLobbyRules()
+    local maxP = (self.MP_CFG and self.MP_CFG.MAX_PLAYERS) or 40
+    local selId = state.selectedMode or "CRAPS"
+    local mod = GetModeInfo(selId)
+
+    local extra = nil
+    if mod then
+        local modRules = mod.GetRules and mod:GetRules() or nil
+        local summary = (mod.GetRulesSummary and mod:GetRulesSummary())
+            or mod.rulesSummary
+            or (modRules and modRules.subtitle)
+            or "Select mode to play."
+        local previewRows = {}
+        if modRules and modRules.rules then
+            for i = 1, math.min(3, #modRules.rules) do
+                table.insert(previewRows, modRules.rules[i])
+            end
+        end
+        extra = {
+            header = "SELECTED MODE — " .. string.upper(mod.label or selId),
+            lines  = { summary },
+            rules  = previewRows,
+        }
+    end
+
+    return {
+        title        = "PVP ARENA LOBBY",
+        subtitle     = string.format("Direct 1v1 & Open Tables (2–%dP)", maxP),
+        howTo        = {
+            "Choose a mode and wager, then send a Direct 1v1 whisper or host an Open Table.",
+            "Guild, Party, and Raid tables support 2P duels or multi-player rooms (where enabled).",
+            "Set wager to 0 C for Safe Test Mode (no bankroll, stats, or leaderboard impact).",
+        },
+        rules        = {
+            { label = "Escrow & Payout",  value = "Full wager locked on start; winner takes pot" },
+            { label = "Invite / Open TTL", value = string.format("%ds Direct • %ds Open Table", CFG.CHALLENGE_TTL, CFG.OPEN_TABLE_TTL) },
+            { label = "Fairness RNG",     value = "Commit-Reveal shared deterministic seed" },
+            { label = "Disconnect Guard", value = string.format("%ds heartbeat timeout + mutual Cancel", CFG.HEARTBEAT_TIMEOUT) },
+        },
+        extraSection = extra,
+    }
+end
 
     lobby:SetScript("OnShow", function() PvP:RefreshUI() end)
     self:RefreshUI()

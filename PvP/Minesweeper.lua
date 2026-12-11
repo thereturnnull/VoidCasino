@@ -997,6 +997,50 @@ local function RefreshActiveArena(m)
     end
 end
 
+function Minesweeper:GetRulesSummary()
+    local maxP = (PvP.MP_CFG and PvP.MP_CFG.MAX_PLAYERS) or 40
+    return string.format("%dx%d shrinking minefield (1v1 or 2–%dP) • %dx%d Sudden Death (%d mines) • %ds pick.",
+        CFG.MAIN_DIM, CFG.MAIN_DIM, maxP, CFG.SD_DIM, CFG.SD_DIM, CFG.SD_MINES, math.floor(CFG.PICK_LIMIT_SEC))
+end
+
+function Minesweeper:GetRules()
+    local maxP = (PvP.MP_CFG and PvP.MP_CFG.MAX_PLAYERS) or 40
+    local minM = (PvP.CFG and PvP.CFG.MINE_COUNT_MIN) or 1
+    local maxM = (PvP.CFG and PvP.CFG.MINE_COUNT_MAX) or 12
+    local liveRows = nil
+    local m = PvP:GetActiveMatch()
+    if m and m.modeId == self.id then
+        if m.phase == "ACTIVE" and ST.phase ~= "IDLE" then
+            local hm, hs, ht = CountHiddenStats()
+            local alive = CountAlivePlayers()
+            liveRows = {
+                { label = "Active Board", value = string.format("%dx%d • %d/%d Mines (%d Safe) • %d Alive", ST.gridDim, ST.gridDim, hm, ht, hs, alive) },
+            }
+        else
+            local mines = (PvP.SanitizeMineCount and PvP.SanitizeMineCount(m.mineCount)) or 4
+            liveRows = {
+                { label = "Room Setup", value = string.format("%d Mines on %dx%d • %d Players", mines, CFG.MAIN_DIM, CFG.MAIN_DIM, math.max(1, #(m.players or {}))) },
+            }
+        end
+    end
+    return {
+        title    = "MINESWEEPER PVP",
+        subtitle = string.format("%dx%d Shrinking Minefield • 1v1 & 2–%dP Rooms", CFG.MAIN_DIM, CFG.MAIN_DIM, maxP),
+        howTo    = {
+            "Each round, alive players secretly pick one hidden tile on the shared grid.",
+            "Safe tiles stay cleared, shrinking the board; hitting a mine eliminates you!",
+            "If all remaining players bust on the same round, Sudden Death decides the pot.",
+        },
+        rules    = {
+            { label = "Main Grid & Mines", value = string.format("%dx%d (%d–%d mines; reloads when cleared)", CFG.MAIN_DIM, CFG.MAIN_DIM, minM, maxM) },
+            { label = "Sudden Death",      value = string.format("%dx%d grid with %d mines on total wipeout", CFG.SD_DIM, CFG.SD_DIM, CFG.SD_MINES) },
+            { label = "Double Wipeout",    value = "Tie in Sudden Death splits pot evenly" },
+            { label = "Pick Timer",        value = string.format("%ds deterministic auto-pick", math.floor(CFG.PICK_LIMIT_SEC)) },
+        },
+        live     = liveRows,
+    }
+end
+
 function Minesweeper:Refresh()
     if not UI.shell then return end
     UI.shell:Refresh()

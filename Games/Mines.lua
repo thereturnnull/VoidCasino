@@ -605,6 +605,44 @@ function Mines:Refresh()
             row:Hide()
         end
     end
+
+    if ns.RefreshRulesPopoverIfShown then ns.RefreshRulesPopoverIfShown() end
+end
+
+local function FormatComma(n)
+    local s = tostring(math.floor(tonumber(n) or 0))
+    local k
+    while true do
+        s, k = string.gsub(s, "^(-?%d+)(%d%d%d)", "%1,%2")
+        if k == 0 then break end
+    end
+    return s
+end
+
+function Mines:GetRules()
+    local rtp = 100 - CFG.HOUSE_EDGE_PCT
+    local mines = (ST.state == "ACTIVE") and ST.activeMines or ST.selectedMines
+    local safeTiles = CFG.TOTAL_TILES - mines
+    local firstMult = ComputeMultiplier(mines, 1)
+    local clearMult = ComputeMultiplier(mines, safeTiles)
+    return {
+        title    = "MINES",
+        subtitle = string.format("%dx%d Grid • %d–%d Mines • %g%% Edge (%g%% RTP)",
+            CFG.GRID_DIM, CFG.GRID_DIM, CFG.MIN_MINES, CFG.MAX_MINES, CFG.HOUSE_EDGE_PCT, rtp),
+        howTo    = {
+            "Set your bet and mine count, then click Start Game to hide mines on the board.",
+            "Click tiles (or Pick Random Tile) to uncover safe gems and boost your multiplier.",
+            "Click Cash Out after 1+ gems to bank your payout; hitting any mine busts the bet.",
+        },
+        rules    = {
+            { label = "Board & Mines",    value = string.format("%dx%d (%d tiles) • %d–%d Mines", CFG.GRID_DIM, CFG.GRID_DIM, CFG.TOTAL_TILES, CFG.MIN_MINES, CFG.MAX_MINES) },
+            { label = "House Edge / RTP", value = string.format("%g%% Edge (%g%% RTP)", CFG.HOUSE_EDGE_PCT, rtp) },
+            { label = "Max Multiplier",   value = string.format("%sx (auto-cashout on full clear)", FormatComma(CFG.MAX_MULT)) },
+        },
+        live     = {
+            { label = string.format("Setup (%d Mines)", mines), value = string.format("%d Gems • 1st: %.2fx • Clear: %.2fx", safeTiles, firstMult, clearMult) },
+        },
+    }
 end
 
 function Mines:OnShow()
@@ -613,7 +651,8 @@ function Mines:OnShow()
     elseif ST.shortHash ~= "" then
         ns.SetHashText("Mines SHA-Seed: " .. ST.shortHash)
     else
-        ns.SetHashText("Mines — 5x5 Grid | 1-24 Mines | 1% House Edge")
+        ns.SetHashText(string.format("Mines — %dx%d Grid | %d-%d Mines | %g%% House Edge",
+            CFG.GRID_DIM, CFG.GRID_DIM, CFG.MIN_MINES, CFG.MAX_MINES, CFG.HOUSE_EDGE_PCT))
     end
     self:Refresh()
 end
@@ -704,7 +743,7 @@ function Mines:Build(parent)
 
     local mineLbl = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     mineLbl:SetPoint("TOPLEFT", 12, -132)
-    mineLbl:SetText("Mines (1 - 24)")
+    mineLbl:SetText(string.format("Mines (%d - %d)", CFG.MIN_MINES, CFG.MAX_MINES))
     mineLbl:SetTextColor(unpack(COLORS.textMuted))
 
     UI.mineMinusBtn = ns.CreateCustomButton(left, 28, 24, "-", false)

@@ -259,6 +259,8 @@ local function UpdateMetrics()
             ns.StyleBox(pBtn, pBtn.customCol, active and COLORS.purpleBright or COLORS.border)
         end
     end
+
+    if ns.RefreshRulesPopoverIfShown then ns.RefreshRulesPopoverIfShown() end
 end
 
 local function ApplyMarkerColors(isWin)
@@ -575,13 +577,40 @@ function HiLo:Refresh()
     UpdateResultDisplay()
 end
 
+function HiLo:GetRules()
+    local rtp = 100 - CFG.HOUSE_EDGE_PCT
+    local minMult = GetMultiplier(CFG.MAX_TARGET)
+    local maxMult = GetMultiplier(CFG.MIN_TARGET)
+    local curChance = GetWinChance(ST.targetValue, ST.rollMode)
+    local curMult = GetMultiplier(curChance)
+    local modeLabel = (ST.rollMode == "OVER") and "Roll Over" or "Roll Under"
+    return {
+        title    = "HI-LO",
+        subtitle = string.format("0–100 Slider • %g%% House Edge (%g%% RTP)", CFG.HOUSE_EDGE_PCT, rtp),
+        howTo    = {
+            "Choose Roll Over or Roll Under, then drag the slider or pick a chance preset.",
+            "Enter your bet and click Roll (or toggle Instant Roll to skip the sweep).",
+            "Land strictly inside the purple win zone to win; exact target rolls lose.",
+        },
+        rules    = {
+            { label = "House Edge / RTP", value = string.format("%g%% Edge (%g%% RTP)", CFG.HOUSE_EDGE_PCT, rtp) },
+            { label = "Target Range",     value = string.format("%d – %d (2%% – 98%% chance)", CFG.MIN_TARGET, CFG.MAX_TARGET) },
+            { label = "Multiplier Range", value = string.format("%.2fx – %.2fx", minMult, maxMult) },
+            { label = "Roll Bounds",      value = "Under: 0.00–99.99 | Over: 0.01–100.00" },
+        },
+        live     = {
+            { label = "Current Target", value = string.format("%s %d (%d%% • %.2fx)", modeLabel, ST.targetValue, curChance, curMult) },
+        },
+    }
+end
+
 function HiLo:OnShow()
     if ST.state == "ROLLING" then
         ns.SetHashText("Roll SHA-Seed: Rolling...")
     elseif ST.currentRoundHash ~= "" then
         ns.SetHashText("Roll SHA-Seed: " .. string.sub(ST.currentRoundHash, 1, 24) .. "...")
     else
-        ns.SetHashText("Hi-Lo — 0-100 Slider | 1% House Edge")
+        ns.SetHashText(string.format("Hi-Lo — 0-100 Slider | %g%% House Edge", CFG.HOUSE_EDGE_PCT))
     end
     HiLo:Refresh()
 end
@@ -758,7 +787,7 @@ function HiLo:Build(parent)
     local EdgeTag = StageFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     EdgeTag:SetPoint("TOPRIGHT", -14, -15)
     EdgeTag:SetTextColor(unpack(COLORS.textMuted))
-    EdgeTag:SetText("1% Edge")
+    EdgeTag:SetText(string.format("%g%% Edge", CFG.HOUSE_EDGE_PCT))
 
     -- Roll Under / Roll Over Mode Toggle
     local ModeBar = CreateFrame("Frame", nil, StageFrame)

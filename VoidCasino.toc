@@ -2,7 +2,7 @@
 ## Title: |cff9d4eddVoid|rCasino
 ## Notes: Modular casino hub with unified bankroll, 1-hour refill lockout, guild leaderboards, and PvP arena.
 ## Author: thereturnnull
-## Version: 2.13.0
+## Version: 2.14.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## AddonCompartmentFunc: VoidCasino_OnAddonCompartmentClick
 ## AddonCompartmentFuncOnEnter: VoidCasino_OnAddonCompartmentEnter

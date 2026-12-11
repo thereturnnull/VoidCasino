@@ -681,6 +681,49 @@ local function RefreshActiveArena(m)
     end
 end
 
+function Deathroll:GetRulesSummary()
+    local maxP = (PvP.MP_CFG and PvP.MP_CFG.MAX_PLAYERS) or 40
+    return string.format("Last-Man-Standing 1v1 or 2–%dP countdown from Start Cap to 1 • %ds turn timer.",
+        maxP, math.floor(CFG.TURN_LIMIT_SEC))
+end
+
+function Deathroll:GetRules()
+    local maxP = (PvP.MP_CFG and PvP.MP_CFG.MAX_PLAYERS) or 40
+    local minCap = (PvP.CFG and PvP.CFG.START_CAP_MIN) or 2
+    local maxCap = (PvP.CFG and PvP.CFG.START_CAP_MAX) or 1000000
+    local liveRows = nil
+    local m = PvP:GetActiveMatch()
+    if m and m.modeId == self.id then
+        local alive = CountAlivePlayers()
+        local cap = m.startCap or ST.startCap
+        if m.phase == "ACTIVE" and ST.phase ~= "IDLE" then
+            liveRows = {
+                { label = "Active Match", value = string.format("R%d • Cap 1–%s • %d/%d Alive", ST.roundNum, FormatComma(ST.currentCap), alive, math.max(2, #ST.players)) },
+            }
+        else
+            liveRows = {
+                { label = "Room Setup", value = string.format("Start Cap %s • %d Players", FormatComma(cap), math.max(1, #(m.players or {}))) },
+            }
+        end
+    end
+    return {
+        title    = "DEATH ROLL PVP",
+        subtitle = string.format("1v1 & 2–%dP Last-Man-Standing Countdown", maxP),
+        howTo    = {
+            "Players take turns rolling 1 to the current cap (starting from Host Start Cap).",
+            "Each roll becomes the new cap for the next player in turn order.",
+            "Rolling 1 eliminates you! In multi-player pods, the cap resets until 1 survivor wins.",
+        },
+        rules    = {
+            { label = "Players",          value = string.format("1v1 Duels or 2–%dP Rooms", maxP) },
+            { label = "Start Cap Range",  value = string.format("%s – %s (Default 10,000)", FormatComma(minCap), FormatComma(maxCap)) },
+            { label = "Elimination Rule", value = "Roll 1 = eliminated; cap resets on KO" },
+            { label = "Turn Timer",       value = string.format("%ds deterministic auto-roll", math.floor(CFG.TURN_LIMIT_SEC)) },
+        },
+        live     = liveRows,
+    }
+end
+
 function Deathroll:Refresh()
     if not UI.shell then return end
     UI.shell:Refresh()

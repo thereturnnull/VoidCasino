@@ -1136,6 +1136,48 @@ local function RefreshMPArena(m)
     end
 end
 
+function HighCard:GetRulesSummary()
+    local maxP = (PvP.MP_CFG and PvP.MP_CFG.MAX_PLAYERS) or 40
+    local bestOf = (CFG.WIN_SCORE_1V1 * 2) - 1
+    return string.format("Ace-High showdown (1v1 Best-of-%d or 2–%dP War rooms); %ds draw timer.",
+        bestOf, maxP, math.floor(CFG.DRAW_LIMIT_SEC))
+end
+
+function HighCard:GetRules()
+    local maxP = (PvP.MP_CFG and PvP.MP_CFG.MAX_PLAYERS) or 40
+    local bestOf = (CFG.WIN_SCORE_1V1 * 2) - 1
+    local liveRows = nil
+    local m = PvP:GetActiveMatch()
+    if m and m.modeId == self.id and m.phase == "ACTIVE" and ST.phase ~= "IDLE" then
+        if m.isMultiPlayer then
+            local alive = CountAlivePlayers()
+            liveRows = {
+                { label = "Active Pod", value = string.format("Round %d%s • %d Alive", ST.roundNum, (ST.warCount > 0) and (" (War x" .. ST.warCount .. ")") or "", alive) },
+            }
+        else
+            liveRows = {
+                { label = "1v1 Match", value = string.format("Round %d%s • Score %d–%d", ST.roundNum, (ST.warCount > 0) and " (War!)" or "", ST.myScore, ST.oppScore) },
+            }
+        end
+    end
+    return {
+        title    = "HIGH CARD PVP",
+        subtitle = string.format("Ace-High Showdown • 1v1 Bo%d & 2–%dP War Rooms", bestOf, maxP),
+        howTo    = {
+            "Every alive player simultaneously draws 1 card from a fresh 52-card deck.",
+            "Highest card rank wins (A > K > Q > J > 10..2); suits never break ties.",
+            "Ties trigger War among tied players until a single winner claims the round or pot.",
+        },
+        rules    = {
+            { label = "1v1 Duel Format",   value = string.format("Best-of-%d (first to %d wins)", bestOf, CFG.WIN_SCORE_1V1) },
+            { label = "Multi-Player (2–" .. maxP .. "P)", value = "Single-Showdown + War elimination" },
+            { label = "Deck & Tiebreak",   value = "Fresh 52-card deck/step • Ties -> War" },
+            { label = "Draw Timer",        value = string.format("%ds simultaneous auto-draw", math.floor(CFG.DRAW_LIMIT_SEC)) },
+        },
+        live     = liveRows,
+    }
+end
+
 function HighCard:Refresh()
     if not UI.shell then return end
     UI.shell:Refresh()

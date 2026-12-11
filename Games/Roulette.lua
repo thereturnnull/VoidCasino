@@ -18,6 +18,9 @@ local CFG = {
     NUM_HISTORY_ROWS = 5,
     CHIP_PRESETS     = { 10, 25, 50, 100 },
     CONFETTI_COUNT   = 36,
+    STRAIGHT_RETURN  = 36, -- 35:1 profit
+    DOZ_COL_RETURN   = 3,  -- 2:1 profit
+    EVEN_RETURN      = 2,  -- 1:1 profit
 
     IDLE_WHEEL = {
         size           = 192,
@@ -120,7 +123,8 @@ local ST = {
     lastResult         = nil,
     currentRoundHash   = "",
     statusBannerText   = "|cff888899Place bets on the felt and click Spin|r",
-    defaultInfoText    = "|cff888899Straight 35:1 • Doz/Col 2:1 • Even 1:1 • 0 = Void Purple|r",
+    defaultInfoText    = string.format("|cff888899Straight %d:1 • Doz/Col %d:1 • Even %d:1 • 0 = Void Purple|r",
+        CFG.STRAIGHT_RETURN - 1, CFG.DOZ_COL_RETURN - 1, CFG.EVEN_RETURN - 1),
 
     -- Wheel Animation State (ballRadiusFrac: 1.0 = outer track, 0.0 = inner pocket)
     wheelAngle     = 0,
@@ -196,24 +200,24 @@ end
 local function GetSpotReturnMultiplier(spotId, winNum)
     local straight = string.match(spotId, "^N(%d+)$")
     if straight then
-        return (tonumber(straight) == winNum) and 36 or 0
+        return (tonumber(straight) == winNum) and CFG.STRAIGHT_RETURN or 0
     end
 
     -- All outside bets lose when 0 hits
     if winNum == 0 then return 0 end
 
-    if spotId == "COL1" then return (winNum % 3 == 1) and 3 or 0 end
-    if spotId == "COL2" then return (winNum % 3 == 2) and 3 or 0 end
-    if spotId == "COL3" then return (winNum % 3 == 0) and 3 or 0 end
-    if spotId == "DOZ1" then return (winNum >= 1 and winNum <= 12) and 3 or 0 end
-    if spotId == "DOZ2" then return (winNum >= 13 and winNum <= 24) and 3 or 0 end
-    if spotId == "DOZ3" then return (winNum >= 25 and winNum <= 36) and 3 or 0 end
-    if spotId == "LOW"  then return (winNum >= 1 and winNum <= 18) and 2 or 0 end
-    if spotId == "HIGH" then return (winNum >= 19 and winNum <= 36) and 2 or 0 end
-    if spotId == "EVEN" then return (winNum % 2 == 0) and 2 or 0 end
-    if spotId == "ODD"  then return (winNum % 2 == 1) and 2 or 0 end
-    if spotId == "RED"  then return RED_SET[winNum] and 2 or 0 end
-    if spotId == "BLACK" then return (not RED_SET[winNum]) and 2 or 0 end
+    if spotId == "COL1" then return (winNum % 3 == 1) and CFG.DOZ_COL_RETURN or 0 end
+    if spotId == "COL2" then return (winNum % 3 == 2) and CFG.DOZ_COL_RETURN or 0 end
+    if spotId == "COL3" then return (winNum % 3 == 0) and CFG.DOZ_COL_RETURN or 0 end
+    if spotId == "DOZ1" then return (winNum >= 1 and winNum <= 12) and CFG.DOZ_COL_RETURN or 0 end
+    if spotId == "DOZ2" then return (winNum >= 13 and winNum <= 24) and CFG.DOZ_COL_RETURN or 0 end
+    if spotId == "DOZ3" then return (winNum >= 25 and winNum <= 36) and CFG.DOZ_COL_RETURN or 0 end
+    if spotId == "LOW"  then return (winNum >= 1 and winNum <= 18) and CFG.EVEN_RETURN or 0 end
+    if spotId == "HIGH" then return (winNum >= 19 and winNum <= 36) and CFG.EVEN_RETURN or 0 end
+    if spotId == "EVEN" then return (winNum % 2 == 0) and CFG.EVEN_RETURN or 0 end
+    if spotId == "ODD"  then return (winNum % 2 == 1) and CFG.EVEN_RETURN or 0 end
+    if spotId == "RED"  then return RED_SET[winNum] and CFG.EVEN_RETURN or 0 end
+    if spotId == "BLACK" then return (not RED_SET[winNum]) and CFG.EVEN_RETURN or 0 end
     return 0
 end
 
@@ -600,6 +604,8 @@ local function UpdateTableVisuals()
     local canModifyBets = (ST.state ~= "SPINNING") and (total >= 0.01)
     SetButtonEnabled(UI.ClearBtn, canModifyBets)
     SetButtonEnabled(UI.DoubleBetsBtn, canModifyBets)
+
+    if ns.RefreshRulesPopoverIfShown then ns.RefreshRulesPopoverIfShown() end
 end
 
 local function ModifySpotBet(spotId, mouseButton)
@@ -983,6 +989,34 @@ function Roulette:Refresh()
     UpdateTableVisuals()
 end
 
+function Roulette:GetRules()
+    local pockets = #WHEEL_ORDER
+    local edgePct = ((pockets - CFG.STRAIGHT_RETURN) / pockets) * 100
+    local staged = GetTotalStagedBet()
+    local liveRows = nil
+    if staged > 0 then
+        liveRows = {
+            { label = "Staged Table Bet", value = string.format("%.2f C", staged) },
+        }
+    end
+    return {
+        title    = "ROULETTE",
+        subtitle = string.format("European Single-Zero (%d Pockets) • %.2f%% Edge", pockets, edgePct),
+        howTo    = {
+            "Pick a chip size, left-click felt spots to stack bets, or right-click a spot to clear it.",
+            "Click Spin (or use Instant Roll) to launch the wheel; Clear, Rebet, and 2x Bet edit the felt.",
+        },
+        rules    = {
+            { label = "Wheel & House Edge", value = string.format("Single-Zero (%d pockets) • %.2f%% Edge", pockets, edgePct) },
+            { label = "Straight Up (0–36)", value = string.format("Pays %d:1 (%dx total)", CFG.STRAIGHT_RETURN - 1, CFG.STRAIGHT_RETURN) },
+            { label = "Dozens & Columns",   value = string.format("Pays %d:1 (%dx total)", CFG.DOZ_COL_RETURN - 1, CFG.DOZ_COL_RETURN) },
+            { label = "Even Money Bets",    value = string.format("Pays %d:1 (Red/Blk, Even/Odd, 1–18/19–36)", CFG.EVEN_RETURN - 1) },
+            { label = "Void Zero Rule",     value = "Landing on 0 loses all outside bets" },
+        },
+        live     = liveRows,
+    }
+end
+
 function Roulette:OnShow()
     if ST.state == "SPINNING" then
         ns.SetHashText("Spin SHA-Seed: Spinning...")
@@ -1316,8 +1350,13 @@ function Roulette:Build(parent)
     local gridX = 205
     local gridY = -26
 
+    local sPay = CFG.STRAIGHT_RETURN - 1
+    local dPay = CFG.DOZ_COL_RETURN - 1
+    local ePay = CFG.EVEN_RETURN - 1
+
     -- Void-Purple Zero Pocket (replaces green 0)
-    CreateBetSpot("N0", gridX, gridY, 24, 134, "0", CFG.CELL_COLORS.ZERO, COLORS.purpleBright, "Zero (0) — Pays 35:1", 20)
+    CreateBetSpot("N0", gridX, gridY, 24, 134, "0", CFG.CELL_COLORS.ZERO, COLORS.purpleBright,
+        string.format("Zero (0) — Pays %d:1", sPay), 20)
 
     -- 12 x 3 Straight-Up Number Grid (1..36)
     local numStartX = gridX + 26
@@ -1330,28 +1369,28 @@ function Roulette:Build(parent)
             local by = gridY - (rowIdx - 1) * 45
             CreateBetSpot("N" .. tostring(num), bx, by, 22, 44, tostring(num),
                 CFG.CELL_COLORS[cKey], COLORS.border,
-                string.format("Straight %d (%s) — Pays 35:1", num, cName), 20)
+                string.format("Straight %d (%s) — Pays %d:1", num, cName, sPay), 20)
         end
     end
 
     -- 3 Column "2:1" Spots aligned with the 3 rows
     local colStartX = numStartX + 277
     local colSpots = {
-        { id = "COL3", desc = "Top Column (3, 6..36) — Pays 2:1" },
-        { id = "COL2", desc = "Middle Column (2, 5..35) — Pays 2:1" },
-        { id = "COL1", desc = "Bottom Column (1, 4..34) — Pays 2:1" },
+        { id = "COL3", desc = string.format("Top Column (3, 6..36) — Pays %d:1", dPay) },
+        { id = "COL2", desc = string.format("Middle Column (2, 5..35) — Pays %d:1", dPay) },
+        { id = "COL1", desc = string.format("Bottom Column (1, 4..34) — Pays %d:1", dPay) },
     }
     for r = 1, 3 do
         local info = colSpots[r]
-        CreateBetSpot(info.id, colStartX, gridY - (r - 1) * 45, 26, 44, "2:1",
+        CreateBetSpot(info.id, colStartX, gridY - (r - 1) * 45, 26, 44, string.format("%d:1", dPay),
             COLORS.bgPanel, COLORS.border, info.desc, 22)
     end
 
     -- Dozens Row (1st 12, 2nd 12, 3rd 12)
     local dozSpots = {
-        { id = "DOZ1", label = "1st 12", desc = "1st Dozen (1-12) — Pays 2:1" },
-        { id = "DOZ2", label = "2nd 12", desc = "2nd Dozen (13-24) — Pays 2:1" },
-        { id = "DOZ3", label = "3rd 12", desc = "3rd Dozen (25-36) — Pays 2:1" },
+        { id = "DOZ1", label = "1st 12", desc = string.format("1st Dozen (1-12) — Pays %d:1", dPay) },
+        { id = "DOZ2", label = "2nd 12", desc = string.format("2nd Dozen (13-24) — Pays %d:1", dPay) },
+        { id = "DOZ3", label = "3rd 12", desc = string.format("3rd Dozen (25-36) — Pays %d:1", dPay) },
     }
     for i = 1, 3 do
         local info = dozSpots[i]
@@ -1361,12 +1400,12 @@ function Roulette:Build(parent)
 
     -- Outside Even-Money Row (1-18, EVEN, RED, BLK, ODD, 19-36)
     local outSpots = {
-        { id = "LOW",   label = "1-18",  bg = COLORS.bgPanel,       desc = "Low (1-18) — Pays 1:1" },
-        { id = "EVEN",  label = "EVEN",  bg = COLORS.bgPanel,       desc = "Even — Pays 1:1" },
-        { id = "RED",   label = "RED",   bg = CFG.CELL_COLORS.RED,   desc = "Red (18 Numbers) — Pays 1:1" },
-        { id = "BLACK", label = "BLK",   bg = CFG.CELL_COLORS.BLACK, desc = "Black (18 Numbers) — Pays 1:1" },
-        { id = "ODD",   label = "ODD",   bg = COLORS.bgPanel,       desc = "Odd — Pays 1:1" },
-        { id = "HIGH",  label = "19-36", bg = COLORS.bgPanel,       desc = "High (19-36) — Pays 1:1" },
+        { id = "LOW",   label = "1-18",  bg = COLORS.bgPanel,       desc = string.format("Low (1-18) — Pays %d:1", ePay) },
+        { id = "EVEN",  label = "EVEN",  bg = COLORS.bgPanel,       desc = string.format("Even — Pays %d:1", ePay) },
+        { id = "RED",   label = "RED",   bg = CFG.CELL_COLORS.RED,   desc = string.format("Red (18 Numbers) — Pays %d:1", ePay) },
+        { id = "BLACK", label = "BLK",   bg = CFG.CELL_COLORS.BLACK, desc = string.format("Black (18 Numbers) — Pays %d:1", ePay) },
+        { id = "ODD",   label = "ODD",   bg = COLORS.bgPanel,       desc = string.format("Odd — Pays %d:1", ePay) },
+        { id = "HIGH",  label = "19-36", bg = COLORS.bgPanel,       desc = string.format("High (19-36) — Pays %d:1", ePay) },
     }
     for i = 1, 6 do
         local info = outSpots[i]

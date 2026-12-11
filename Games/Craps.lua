@@ -542,6 +542,47 @@ function Craps:Refresh()
             row:Hide()
         end
     end
+
+    if ns.RefreshRulesPopoverIfShown then ns.RefreshRulesPopoverIfShown() end
+end
+
+function Craps:GetRules()
+    local maxOdds = CFG.ODDS_MULTS[#CFG.ODDS_MULTS] or 3
+    local pass4 = Dice.GetOddsSpec("PASS", 4)[3]
+    local pass5 = Dice.GetOddsSpec("PASS", 5)[3]
+    local pass6 = Dice.GetOddsSpec("PASS", 6)[3]
+    local lay4  = Dice.GetOddsSpec("DONTPASS", 4)[3]
+    local lay5  = Dice.GetOddsSpec("DONTPASS", 5)[3]
+    local lay6  = Dice.GetOddsSpec("DONTPASS", 6)[3]
+
+    local liveRows = {
+        { label = "Active Side", value = (ST.side == "PASS") and "Pass Line" or "Don't Pass" },
+    }
+    if ST.point then
+        local spec = Dice.GetOddsSpec(ST.side, ST.point)
+        table.insert(liveRows, {
+            label = "Point & Odds",
+            value = string.format("Point %d (%s) • %.2f C Odds", ST.point, spec and spec[3] or "-", ST.oddsBet),
+        })
+    end
+
+    return {
+        title    = "STREET CRAPS",
+        subtitle = string.format("Pass / Don't Pass • Bar 12 Push • Up to %dx True Odds", maxOdds),
+        howTo    = {
+            "Choose Pass Line or Don't Pass, enter your bet, and click Roll Come-Out.",
+            "Any Point (4, 5, 6, 8, 9, 10) unlocks optional True Odds up to " .. tostring(maxOdds) .. "x.",
+            "Keep rolling until the Point is made or a 7 rolls out.",
+        },
+        rules    = {
+            { label = "Pass Come-Out",     value = "7/11 Win 1:1 • 2/3/12 Lose" },
+            { label = "Don't Pass Come-Out", value = "2/3 Win 1:1 • 12 Push • 7/11 Lose" },
+            { label = "Point Phase",       value = "Pass needs Point; Don't Pass needs 7" },
+            { label = "Pass True Odds",    value = string.format("4/10: %s • 5/9: %s • 6/8: %s (0%% edge)", pass4, pass5, pass6) },
+            { label = "Lay True Odds",     value = string.format("4/10: %s • 5/9: %s • 6/8: %s (0%% edge)", lay4, lay5, lay6) },
+        },
+        live     = liveRows,
+    }
 end
 
 function Craps:OnShow()

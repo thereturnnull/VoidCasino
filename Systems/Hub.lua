@@ -37,6 +37,8 @@ local UI = {
     clanWinsTitleText = nil,
     playBtn           = nil,
     playLabel         = nil,
+    helpBtn           = nil,
+    rulesPopover      = nil,
     pvpAlertBtn       = nil,
     balBtn            = nil,
     balText           = nil,
@@ -697,6 +699,10 @@ function ns.RefreshHub()
     if UI.clanDrawer and UI.clanDrawer:IsShown() then
         ns.RefreshClanDrawer()
     end
+
+    if ns.RefreshRulesPopoverIfShown then
+        ns.RefreshRulesPopoverIfShown()
+    end
 end
 
 -- ============================================================================
@@ -736,6 +742,7 @@ function ns.SelectSection(section)
         end
     end
 
+    if ns.Menus then ns.Menus.CloseAll() end
     HideAllStageViews()
     ST.activeSection = section
     UpdatePlaySelectorText()
@@ -757,7 +764,8 @@ function ns.SelectGame(gameId)
             DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino]|r Finish, cancel, or forfeit your active PvP match before switching games.")
             return
         end
-        HideAllStageViews()
+        if ns.Menus then ns.Menus.CloseAll() end
+    HideAllStageViews()
         ST.activeSection = "SOLO"
         ST.activeGameId = nil
     end
@@ -781,6 +789,7 @@ function ns.SelectGame(gameId)
         end
     end
 
+    if ns.Menus then ns.Menus.CloseAll() end
     ST.activeGameId = gameId
     UpdatePlaySelectorText()
 
@@ -806,7 +815,8 @@ function ns.SelectPvPView(viewId)
             DEFAULT_CHAT_FRAME:AddMessage("|cffe63946[VoidCasino]|r Finish or cancel your active bet before switching to PvP.")
             return
         end
-        HideAllStageViews()
+        if ns.Menus then ns.Menus.CloseAll() end
+    HideAllStageViews()
         ST.activeSection = "PVP"
         ST.activePvPView = nil
     end
@@ -833,6 +843,7 @@ function ns.SelectPvPView(viewId)
         UI.mountedPvPFrames[ST.activePvPView]:Hide()
     end
 
+    if ns.Menus then ns.Menus.CloseAll() end
     ST.activePvPView = viewId
     UpdatePlaySelectorText()
 
@@ -913,6 +924,291 @@ local function BuildWalletPopover(parentMainFrame)
     UI.walletRefillText:SetJustifyH("LEFT")
 
     UI.walletPopover = pop
+end
+
+-- ============================================================================
+-- Header "?" Rules Popover (Hover-to-Preview + Click-to-Pin)
+-- ============================================================================
+local function UpdateHelpButtonVisual(isHovered)
+    local btn = UI.helpBtn
+    if not btn then return end
+    local pinned = ns.Menus and ns.Menus.IsPopoverPinned and ns.Menus.IsPopoverPinned(UI.rulesPopover)
+    if pinned then
+        ns.StyleBox(btn, COLORS.purpleBtn, COLORS.purpleBright)
+        btn.label:SetText("|cffffffff?|r")
+    elseif isHovered then
+        ns.StyleBox(btn, COLORS.bgHover, COLORS.purpleHover)
+        btn.label:SetText("|cffffffff?|r")
+    else
+        ns.StyleBox(btn, COLORS.bgInput, COLORS.purpleBright)
+        btn.label:SetText("|cffd8b4fe?|r")
+    end
+end
+
+local function GetActiveRulesSpec()
+    if ST.activeSection == "SOLO" then
+        local mod = ST.activeGameId and ns.Games[ST.activeGameId]
+        if mod and mod.GetRules then
+            return mod:GetRules()
+        end
+        return {
+            title    = string.upper(GetGameLabel(ST.activeGameId)),
+            subtitle = "Solo Casino Mode",
+            howTo    = { "Place a bet and click Play to begin." },
+            rules    = {},
+        }
+    end
+
+    if ST.activePvPView == "LOBBY" then
+        if ns.PvP and ns.PvP.GetLobbyRules then
+            return ns.PvP:GetLobbyRules()
+        end
+    else
+        local mod = ns.PvPModes and ns.PvPModes[ST.activePvPView]
+        if mod and mod.GetRules then
+            return mod:GetRules()
+        end
+    end
+
+    return {
+        title    = string.upper(GetPvPViewLabel(ST.activePvPView)),
+        subtitle = "PvP Arena Mode",
+        howTo    = { "Challenge a player or host an open table from the PvP Lobby." },
+        rules    = {},
+    }
+end
+
+local function BuildRulesPopover(parentMainFrame)
+    local pop = CreateFrame("Frame", "VoidCasinoRulesPopover", UIParent)
+    pop:SetSize(344, 240)
+    pop:EnableMouse(true)
+    pop:Hide()
+    ns.StyleBox(pop, COLORS.bgMenu, COLORS.purpleBright)
+
+    pop.titleFS = pop:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    pop.titleFS:SetPoint("TOPLEFT", 12, -10)
+    pop.titleFS:SetWidth(320)
+    pop.titleFS:SetJustifyH("LEFT")
+
+    pop.subtitleFS = pop:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    pop.subtitleFS:SetPoint("TOPLEFT", 12, -26)
+    pop.subtitleFS:SetWidth(320)
+    pop.subtitleFS:SetJustifyH("LEFT")
+    pop.subtitleFS:SetWordWrap(true)
+
+    pop.sections = {}
+    for i = 1, 5 do
+        local fs = pop:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        fs:SetWidth(320)
+        fs:SetJustifyH("LEFT")
+        fs:Hide()
+        pop.sections[i] = fs
+    end
+
+    pop.dividers = {}
+    for i = 1, 6 do
+        local tex = pop:CreateTexture(nil, "ARTWORK")
+        tex:SetHeight(1)
+        tex:SetColorTexture(unpack(COLORS.divider))
+        tex:Hide()
+        pop.dividers[i] = tex
+    end
+
+    pop.bullets = {}
+    for i = 1, 10 do
+        local fs = pop:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetWidth(320)
+        fs:SetJustifyH("LEFT")
+        fs:SetWordWrap(true)
+        fs:Hide()
+        pop.bullets[i] = fs
+    end
+
+    pop.kvRows = {}
+    for i = 1, 14 do
+        local lbl = pop:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        lbl:SetWidth(120)
+        lbl:SetJustifyH("LEFT")
+        lbl:SetWordWrap(true)
+        lbl:SetTextColor(unpack(COLORS.textMuted))
+        lbl:Hide()
+
+        local val = pop:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        val:SetWidth(194)
+        val:SetJustifyH("RIGHT")
+        val:SetWordWrap(true)
+        val:Hide()
+
+        pop.kvRows[i] = { lbl = lbl, val = val }
+    end
+
+    pop.footerSep = pop:CreateTexture(nil, "ARTWORK")
+    pop.footerSep:SetHeight(1)
+    pop.footerSep:SetPoint("BOTTOMLEFT", 12, 28)
+    pop.footerSep:SetPoint("BOTTOMRIGHT", -12, 28)
+    pop.footerSep:SetColorTexture(unpack(COLORS.divider))
+
+    pop.footerFS = pop:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    pop.footerFS:SetPoint("BOTTOMLEFT", 12, 10)
+    pop.footerFS:SetPoint("BOTTOMRIGHT", -12, 10)
+    pop.footerFS:SetJustifyH("LEFT")
+
+    pop.onClose = function()
+        UpdateHelpButtonVisual(false)
+    end
+    pop.onPreviewClose = function()
+        UpdateHelpButtonVisual(false)
+    end
+
+    UI.rulesPopover = pop
+end
+
+local function RefreshRulesPopover(isPinnedOverride)
+    local pop = UI.rulesPopover
+    if not pop then return end
+
+    local spec = GetActiveRulesSpec()
+    for _, fs in ipairs(pop.sections) do fs:Hide() end
+    for _, tx in ipairs(pop.dividers) do tx:Hide() end
+    for _, fs in ipairs(pop.bullets) do fs:Hide() end
+    for _, row in ipairs(pop.kvRows) do
+        row.lbl:Hide()
+        row.val:Hide()
+    end
+
+    local secIdx, divIdx, bulIdx, kvIdx = 0, 0, 0, 0
+    local padX = 12
+    local y = 10
+
+    pop.titleFS:ClearAllPoints()
+    pop.titleFS:SetPoint("TOPLEFT", padX, -y)
+    pop.titleFS:SetText("|cff9d4edd" .. tostring(spec.title or "GAME RULES") .. "|r")
+    local titleH = math.max(15, math.ceil(pop.titleFS:GetStringHeight() or 0))
+    y = y + titleH + 2
+
+    if spec.subtitle and spec.subtitle ~= "" then
+        pop.subtitleFS:ClearAllPoints()
+        pop.subtitleFS:SetPoint("TOPLEFT", padX, -y)
+        pop.subtitleFS:SetText("|cff888899" .. tostring(spec.subtitle) .. "|r")
+        pop.subtitleFS:Show()
+        local subH = math.max(12, math.ceil(pop.subtitleFS:GetStringHeight() or 0))
+        y = y + subH + 6
+    else
+        pop.subtitleFS:Hide()
+        y = y + 4
+    end
+
+    local function AddDivider()
+        divIdx = divIdx + 1
+        local tx = pop.dividers[divIdx]
+        if not tx then return end
+        tx:ClearAllPoints()
+        tx:SetPoint("TOPLEFT", padX, -y)
+        tx:SetPoint("TOPRIGHT", -padX, -y)
+        tx:Show()
+        y = y + 7
+    end
+
+    local function AddSection(text)
+        secIdx = secIdx + 1
+        local fs = pop.sections[secIdx]
+        if not fs then return end
+        fs:ClearAllPoints()
+        fs:SetPoint("TOPLEFT", padX, -y)
+        fs:SetText("|cffd8b4fe" .. text .. "|r")
+        fs:Show()
+        local h = math.max(13, math.ceil(fs:GetStringHeight() or 0))
+        y = y + h + 4
+    end
+
+    local function AddBullet(text, prefixDot)
+        bulIdx = bulIdx + 1
+        local fs = pop.bullets[bulIdx]
+        if not fs then return end
+        fs:ClearAllPoints()
+        fs:SetPoint("TOPLEFT", padX, -y)
+        local prefix = prefixDot and "|cff9d4edd•|r " or ""
+        fs:SetText(prefix .. tostring(text))
+        fs:Show()
+        local h = math.max(13, math.ceil(fs:GetStringHeight() or 0))
+        y = y + h + 4
+    end
+
+    local function AddKV(labelStr, valueStr)
+        kvIdx = kvIdx + 1
+        local row = pop.kvRows[kvIdx]
+        if not row then return end
+        row.lbl:ClearAllPoints()
+        row.lbl:SetPoint("TOPLEFT", padX, -y)
+        row.lbl:SetText(tostring(labelStr or ""))
+        row.lbl:Show()
+
+        row.val:ClearAllPoints()
+        row.val:SetPoint("TOPRIGHT", -padX, -y)
+        row.val:SetText(tostring(valueStr or ""))
+        row.val:Show()
+
+        local lh = math.max(13, math.ceil(row.lbl:GetStringHeight() or 0))
+        local vh = math.max(13, math.ceil(row.val:GetStringHeight() or 0))
+        y = y + math.max(lh, vh) + 4
+    end
+
+    if spec.howTo and #spec.howTo > 0 then
+        AddDivider()
+        AddSection("HOW TO PLAY")
+        for _, line in ipairs(spec.howTo) do
+            AddBullet(line, true)
+        end
+    end
+
+    if spec.rules and #spec.rules > 0 then
+        y = y + 2
+        AddDivider()
+        AddSection("ACTIVE RULES & ODDS")
+        for _, r in ipairs(spec.rules) do
+            AddKV(r.label, r.value)
+        end
+    end
+
+    if spec.live and #spec.live > 0 then
+        y = y + 2
+        AddDivider()
+        AddSection("CURRENT SETUP")
+        for _, r in ipairs(spec.live) do
+            AddKV(r.label, r.value)
+        end
+    end
+
+    if spec.extraSection then
+        y = y + 2
+        AddDivider()
+        AddSection(spec.extraSection.header or "DETAILS")
+        for _, line in ipairs(spec.extraSection.lines or {}) do
+            AddBullet(line, false)
+        end
+        for _, r in ipairs(spec.extraSection.rules or {}) do
+            AddKV(r.label, r.value)
+        end
+    end
+
+    local isPinned = isPinnedOverride
+    if isPinned == nil then
+        isPinned = ns.Menus and ns.Menus.IsPopoverPinned and ns.Menus.IsPopoverPinned(pop)
+    end
+    if isPinned then
+        pop.footerFS:SetText("|cff9d4eddPinned|r |cff888899— click outside or ? to close|r")
+    else
+        pop.footerFS:SetText("|cff888899Hover preview — click ? to pin open|r")
+    end
+
+    pop:SetSize(344, math.max(120, y + 34))
+end
+
+function ns.RefreshRulesPopoverIfShown()
+    if UI.rulesPopover and UI.rulesPopover:IsShown() then
+        RefreshRulesPopover()
+        UpdateHelpButtonVisual(UI.helpBtn and UI.helpBtn.isHovered)
+    end
 end
 
 local function BuildClanDrawer(parentMainFrame)
@@ -1086,9 +1382,42 @@ function ns.BuildHub()
     end)
     UI.playBtn = playBtn
 
+    local helpBtn = CreateFrame("Button", nil, header)
+    helpBtn:SetSize(26, 26)
+    helpBtn:SetPoint("LEFT", playBtn, "RIGHT", 6, 0)
+    ns.StyleBox(helpBtn, COLORS.bgInput, COLORS.purpleBright)
+    helpBtn.label = helpBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    helpBtn.label:SetPoint("CENTER", 0, 0)
+    helpBtn.label:SetText("|cffd8b4fe?|r")
+
+    helpBtn:SetScript("OnEnter", function(self)
+        self.isHovered = true
+        UpdateHelpButtonVisual(true)
+        if ns.Menus and not ns.Menus.HasActiveModal() and UI.rulesPopover then
+            RefreshRulesPopover(false)
+            ns.Menus.OpenPreviewPopover(UI.rulesPopover, self, { align = "LEFT" })
+        end
+    end)
+    helpBtn:SetScript("OnLeave", function(self)
+        self.isHovered = false
+        UpdateHelpButtonVisual(false)
+        if ns.Menus and not ns.Menus.IsPopoverPinned(UI.rulesPopover) then
+            ns.Menus.ClosePreviewPopover(UI.rulesPopover)
+        end
+    end)
+    helpBtn:SetScript("OnClick", function(self)
+        if not ns.Menus or not UI.rulesPopover then return end
+        local willPin = not ns.Menus.IsPopoverPinned(UI.rulesPopover)
+        RefreshRulesPopover(willPin)
+        ns.Menus.TogglePopover(UI.rulesPopover, self, { align = "LEFT" })
+        RefreshRulesPopover(ns.Menus.IsPopoverPinned(UI.rulesPopover))
+        UpdateHelpButtonVisual(self.isHovered)
+    end)
+    UI.helpBtn = helpBtn
+
     local pvpAlertBtn = ns.CreateCustomButton(header, 72, 24, "PvP (0)", false)
     pvpAlertBtn.label:SetFontObject("GameFontHighlightSmall")
-    pvpAlertBtn:SetPoint("LEFT", playBtn, "RIGHT", 8, 0)
+    pvpAlertBtn:SetPoint("LEFT", helpBtn, "RIGHT", 8, 0)
     pvpAlertBtn.customCol = COLORS.goldDim
     ns.StyleBox(pvpAlertBtn, COLORS.goldDim, COLORS.gold)
     pvpAlertBtn:SetScript("OnClick", function()
@@ -1143,6 +1472,7 @@ function ns.BuildHub()
     UI.balBtn = balBtn
 
     BuildWalletPopover(mainFrame)
+    BuildRulesPopover(mainFrame)
 
     -- 2. Center Game Stage Container (796 x 340)
     local gameStage = CreateFrame("Frame", "VoidCasinoGameStage", mainFrame)

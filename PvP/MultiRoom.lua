@@ -17,6 +17,8 @@ local CFG = {
     STAGING_HOST_TTL = 75,
 }
 
+PvP.MP_CFG = CFG
+
 local mpState = {
     openRooms   = {}, -- [roomId] = { roomId, modeId, wager, startCap, channel, hostKey, hostDisplay, playerCount, maxPlayers, expiresAt, dismissed, notified }
     pendingJoin = nil, -- { roomId, modeId, channel, wager, startCap, hostKey, hostDisplay, expiresAt }

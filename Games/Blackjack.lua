@@ -11,12 +11,19 @@ local Cards = ns.Cards
 local Blackjack = {}
 
 -- Constants
-local NUM_DECKS          = 6
-local RESHUFFLE_RATIO    = 0.25
-local DEALER_DRAW_DELAY  = 0.45
-local MAX_CARDS_PER_HAND = 7
-local CARD_W             = 64
-local CARD_H             = 92
+local CFG = {
+    NUM_DECKS          = 6,
+    RESHUFFLE_RATIO    = 0.25,
+    DEALER_DRAW_DELAY  = 0.45,
+    MAX_CARDS_PER_HAND = 7,
+    CARD_W             = 64,
+    CARD_H             = 92,
+    BJ_PAYOUT_MULT     = 2.5,   -- 3:2 profit (2.5x total return)
+    WIN_PAYOUT_MULT    = 2.0,   -- 1:1 profit (2.0x total return)
+    DEALER_STAND_ON    = 17,
+    DEALER_HIT_SOFT_17 = false, -- S17
+    MAX_SPLIT_HANDS    = 2,
+}
 
 -- Runtime State
 local BJFrame
@@ -45,8 +52,27 @@ local PersonalRows = {}
 -- ============================================================================
 local function EnsureShoe()
     if not shoe then
-        shoe = Cards.NewDeck(NUM_DECKS)
+        shoe = Cards.NewDeck(CFG.NUM_DECKS)
     end
+end
+
+local function FormatPayoutRatio(totalMult)
+    if math.abs(totalMult - 2.5) < 0.001 then return "3:2" end
+    if math.abs(totalMult - 2.2) < 0.001 then return "6:5" end
+    if math.abs(totalMult - 2.0) < 0.001 then return "1:1" end
+    return string.format("%.2fx", totalMult)
+end
+
+local function GetDealerStandShort()
+    local prefix = CFG.DEALER_HIT_SOFT_17 and "H" or "S"
+    return prefix .. tostring(CFG.DEALER_STAND_ON)
+end
+
+local function GetDealerStandDesc()
+    if CFG.DEALER_HIT_SOFT_17 then
+        return string.format("Hits Soft %d (H%d)", CFG.DEALER_STAND_ON, CFG.DEALER_STAND_ON)
+    end
+    return string.format("Stands on all %ds (S%d)", CFG.DEALER_STAND_ON, CFG.DEALER_STAND_ON)
 end
 
 local function SetButtonEnabled(btn, enabled)
@@ -99,18 +125,18 @@ end
 -- ============================================================================
 local function LayoutCardRow(cardFrames, handCards, centerX, yOffset, maxSpanWidth, hideSecond, highlightMode)
     local count = #handCards
-    for i = 1, MAX_CARDS_PER_HAND do
+    for i = 1, CFG.MAX_CARDS_PER_HAND do
         local cf = cardFrames[i]
         if i <= count then
-            local step = CARD_W + 8
+            local step = CFG.CARD_W + 8
             if count > 1 then
-                local needed = CARD_W + (count - 1) * step
+                local needed = CFG.CARD_W + (count - 1) * step
                 if needed > maxSpanWidth then
-                    step = math.floor((maxSpanWidth - CARD_W) / (count - 1))
+                    step = math.floor((maxSpanWidth - CFG.CARD_W) / (count - 1))
                 end
             end
-            local totalW = CARD_W + (count - 1) * step
-            local startX = centerX - (totalW / 2) + (CARD_W / 2)
+            local totalW = CFG.CARD_W + (count - 1) * step
+            local startX = centerX - (totalW / 2) + (CFG.CARD_W / 2)
             local xPos = startX + (i - 1) * step
 
             cf:ClearAllPoints()
@@ -137,7 +163,7 @@ local function RenderTable()
     if tableW <= 0 then tableW = 538 end
     local midX = tableW / 2
 
-    ShoeCountText:SetText(string.format("Shoe: %d/%d", shoe:Remaining(), NUM_DECKS * 52))
+    ShoeCountText:SetText(string.format("Shoe: %d/%d", shoe:Remaining(), CFG.NUM_DECKS * 52))
     StatusText:SetText(statusBannerText)
 
     -- Dealer Row (Top: spans y=186..278 inside 288px TableFrame)
@@ -164,10 +190,10 @@ local function RenderTable()
             PlayerValueText1:SetText(string.format("You: %s  |cff888899(C %.0f)|r", FormatHandValue(h1.cards, false), h1.bet))
             PlayerValueText1:Show()
         else
-            for i = 1, MAX_CARDS_PER_HAND do PlayerCardFrames[1][i]:Clear() end
+            for i = 1, CFG.MAX_CARDS_PER_HAND do PlayerCardFrames[1][i]:Clear() end
             PlayerValueText1:Hide()
         end
-        for i = 1, MAX_CARDS_PER_HAND do PlayerCardFrames[2][i]:Clear() end
+        for i = 1, CFG.MAX_CARDS_PER_HAND do PlayerCardFrames[2][i]:Clear() end
         PlayerValueText2:Hide()
     else
         local leftX  = tableW * 0.27
@@ -220,7 +246,7 @@ local function SettleRound()
             table.insert(summaryParts, "BUST")
         elseif isTrueBJ and not dBJ then
             hand.outcome = "BJ"
-            local payout = math.floor(hand.bet * 2.5 * 100 + 1e-6) / 100
+            local payout = math.floor(hand.bet * CFG.BJ_PAYOUT_MULT * 100 + 1e-6) / 100
             totalReturned = totalReturned + payout
             table.insert(summaryParts, "BLACKJACK")
         elseif dBJ and not isTrueBJ then
@@ -232,7 +258,7 @@ local function SettleRound()
             table.insert(summaryParts, "PUSH")
         elseif dBust or pTotal > dTotal then
             hand.outcome = "WIN"
-            local payout = math.floor(hand.bet * 2.0 * 100 + 1e-6) / 100
+            local payout = math.floor(hand.bet * CFG.WIN_PAYOUT_MULT * 100 + 1e-6) / 100
             totalReturned = totalReturned + payout
             table.insert(summaryParts, "WIN")
         elseif pTotal == dTotal then
@@ -294,7 +320,7 @@ local function BeginDealerTurn()
     end
 
     state = "DEALER_TURN"
-    dealerTimer = DEALER_DRAW_DELAY
+    dealerTimer = CFG.DEALER_DRAW_DELAY
     statusBannerText = "|cff9d4eddDEALER'S TURN...|r"
     Blackjack:Refresh()
 end
@@ -331,9 +357,9 @@ local function StartNewHand()
     end
     BetInput:SetText(string.format("%.2f", actualBet))
 
-    if shoe:NeedsReshuffle(RESHUFFLE_RATIO) then
+    if shoe:NeedsReshuffle(CFG.RESHUFFLE_RATIO) then
         shoe:Shuffle()
-        DEFAULT_CHAT_FRAME:AddMessage("|cff9d4edd[VoidCasino]|r Blackjack 6-deck shoe reshuffled.")
+        DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff9d4edd[VoidCasino]|r Blackjack %d-deck shoe reshuffled.", CFG.NUM_DECKS))
     end
 
     currentRoundHash = ns.GenerateRoundHash(actualBet + shoe:Remaining())
@@ -370,7 +396,7 @@ end
 local function ActionHit()
     if state ~= "PLAYER_TURN" then return end
     local hand = playerHands[activeHandIdx]
-    if not hand or #hand.cards >= MAX_CARDS_PER_HAND then return end
+    if not hand or #hand.cards >= CFG.MAX_CARDS_PER_HAND then return end
 
     table.insert(hand.cards, shoe:Draw())
     local total, _, _, isBust = Cards.EvaluateBlackjackHand(hand.cards)
@@ -378,7 +404,7 @@ local function ActionHit()
         hand.busted = true
         hand.stood = true
         AdvancePlayerHand()
-    elseif total == 21 or #hand.cards >= MAX_CARDS_PER_HAND then
+    elseif total == 21 or #hand.cards >= CFG.MAX_CARDS_PER_HAND then
         hand.stood = true
         AdvancePlayerHand()
     else
@@ -476,11 +502,11 @@ local function OnUpdateTick(self, elapsed)
     dealerTimer = dealerTimer - elapsed
     if dealerTimer > 0 then return end
 
-    -- S17 Rule: Dealer stands on all 17s (soft or hard)
-    local dTotal = Cards.EvaluateBlackjackHand(dealerHand)
-    if dTotal < 17 and #dealerHand < MAX_CARDS_PER_HAND then
+    local dTotal, dIsSoft = Cards.EvaluateBlackjackHand(dealerHand)
+    local mustHit = (dTotal < CFG.DEALER_STAND_ON) or (CFG.DEALER_HIT_SOFT_17 and dTotal == CFG.DEALER_STAND_ON and dIsSoft)
+    if mustHit and #dealerHand < CFG.MAX_CARDS_PER_HAND then
         table.insert(dealerHand, shoe:Draw())
-        dealerTimer = DEALER_DRAW_DELAY
+        dealerTimer = CFG.DEALER_DRAW_DELAY
         Blackjack:Refresh()
     else
         SettleRound()
@@ -516,7 +542,7 @@ function Blackjack:Refresh()
         BetInput:Disable()
     end
 
-    SetButtonEnabled(HitBtn, isTurn and curHand and #curHand.cards < MAX_CARDS_PER_HAND)
+    SetButtonEnabled(HitBtn, isTurn and curHand and #curHand.cards < CFG.MAX_CARDS_PER_HAND)
     SetButtonEnabled(StandBtn, isTurn)
 
     local canDouble = isTurn and curHand and #curHand.cards == 2 and ((db.credits or 0) + 0.001 >= curHand.bet)
@@ -552,12 +578,40 @@ function Blackjack:Refresh()
     RenderTable()
 end
 
+function Blackjack:GetRules()
+    EnsureShoe()
+    local totalCards = CFG.NUM_DECKS * 52
+    local bjRatio = FormatPayoutRatio(CFG.BJ_PAYOUT_MULT)
+    local winRatio = FormatPayoutRatio(CFG.WIN_PAYOUT_MULT)
+    local standShort = GetDealerStandShort()
+    return {
+        title    = "BLACKJACK",
+        subtitle = string.format("%d-Deck Shoe • %s Payout • %s", CFG.NUM_DECKS, bjRatio, standShort),
+        howTo    = {
+            "Place a bet and click Deal to receive 2 cards against the Dealer.",
+            "Hit to draw, Stand to hold, Double on any 2-card hand, or Split matching-value pairs.",
+            "Beat the Dealer's total without going over 21.",
+        },
+        rules    = {
+            { label = "Natural Blackjack", value = string.format("Pays %s (%.2fx)", bjRatio, CFG.BJ_PAYOUT_MULT) },
+            { label = "Standard Win / Push", value = string.format("Pays %s / Bet Refund", winRatio) },
+            { label = "Dealer Rule",       value = GetDealerStandDesc() },
+            { label = "Shoe & Reshuffle",  value = string.format("%d Decks (%d) • <%d%% left", CFG.NUM_DECKS, totalCards, math.floor(CFG.RESHUFFLE_RATIO * 100)) },
+            { label = "Splits & Limits",   value = string.format("Max %d hands; split 21 = %s; %d-card cap", CFG.MAX_SPLIT_HANDS, winRatio, CFG.MAX_CARDS_PER_HAND) },
+        },
+        live     = {
+            { label = "Current Shoe", value = string.format("%d / %d cards", shoe:Remaining(), totalCards) },
+        },
+    }
+end
+
 function Blackjack:OnShow()
     EnsureShoe()
     if currentRoundHash ~= "" then
         ns.SetHashText("Hand SHA-Seed: " .. string.sub(currentRoundHash, 1, 24) .. "...")
     else
-        ns.SetHashText("Blackjack — 6-Deck Shoe | 3:2 Payout | S17")
+        ns.SetHashText(string.format("Blackjack — %d-Deck Shoe | %s Payout | %s",
+            CFG.NUM_DECKS, FormatPayoutRatio(CFG.BJ_PAYOUT_MULT), GetDealerStandShort()))
     end
     Blackjack:Refresh()
 end
@@ -645,12 +699,13 @@ function Blackjack:Build(parent)
 
     local RulesLine1 = RulesBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     RulesLine1:SetPoint("TOP", 0, -9)
-    RulesLine1:SetText("|cffd8b4feBlackjack Pays 3:2|r  |cff888899• S17|r")
+    RulesLine1:SetText(string.format("|cffd8b4feBlackjack Pays %s|r  |cff888899• %s|r",
+        FormatPayoutRatio(CFG.BJ_PAYOUT_MULT), GetDealerStandShort()))
 
     local RulesLine2 = RulesBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     RulesLine2:SetPoint("BOTTOM", 0, 9)
     RulesLine2:SetTextColor(unpack(COLORS.textMuted))
-    RulesLine2:SetText("6-Deck Shoe • Double & Split")
+    RulesLine2:SetText(string.format("%d-Deck Shoe • Double & Split", CFG.NUM_DECKS))
 
     -- Personal Blackjack History
     local HistLbl = LeftPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -696,7 +751,7 @@ function Blackjack:Build(parent)
     ShoeCountText = TableFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     ShoeCountText:SetPoint("TOPRIGHT", -12, -11)
     ShoeCountText:SetTextColor(unpack(COLORS.textMuted))
-    ShoeCountText:SetText("Shoe: 312/312")
+    ShoeCountText:SetText(string.format("Shoe: %d/%d", CFG.NUM_DECKS * 52, CFG.NUM_DECKS * 52))
 
     -- Center Status Banner (centered in the 56px gap between dealer & player rows)
     StatusText = TableFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -711,10 +766,10 @@ function Blackjack:Build(parent)
     PlayerValueText2:Hide()
 
     -- Pre-allocate Reusable Card Frames via Cards.lua
-    for i = 1, MAX_CARDS_PER_HAND do
-        DealerCardFrames[i]    = Cards.CreateCardFrame(TableFrame, CARD_W, CARD_H)
-        PlayerCardFrames[1][i] = Cards.CreateCardFrame(TableFrame, CARD_W, CARD_H)
-        PlayerCardFrames[2][i] = Cards.CreateCardFrame(TableFrame, CARD_W, CARD_H)
+    for i = 1, CFG.MAX_CARDS_PER_HAND do
+        DealerCardFrames[i]    = Cards.CreateCardFrame(TableFrame, CFG.CARD_W, CFG.CARD_H)
+        PlayerCardFrames[1][i] = Cards.CreateCardFrame(TableFrame, CFG.CARD_W, CFG.CARD_H)
+        PlayerCardFrames[2][i] = Cards.CreateCardFrame(TableFrame, CFG.CARD_W, CFG.CARD_H)
     end
 
     -- Bottom Action Buttons Bar: Hit | Stand | Double | Split

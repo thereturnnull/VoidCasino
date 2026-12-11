@@ -359,6 +359,42 @@ function PvPCraps:Refresh()
     end
 end
 
+function PvPCraps:GetRulesSummary()
+    local bestOf = (CFG.WIN_SCORE * 2) - 1
+    return string.format("1v1 Best-of-%d alternating Shooter (Pass) vs. Fader (Don't Pass); Bar 12 Push • %ds auto-roll.",
+        bestOf, math.floor(CFG.TURN_LIMIT_SEC))
+end
+
+function PvPCraps:GetRules()
+    local bestOf = (CFG.WIN_SCORE * 2) - 1
+    local liveRows = nil
+    local m = ns.PvP:GetActiveMatch()
+    if m and m.modeId == self.id and m.phase == "ACTIVE" and ST.phase ~= "IDLE" then
+        local role = IsMyShooterTurn(m) and "Shooter (Pass)" or "Fader (Don't Pass)"
+        local ptText = ST.point and ("Point " .. tostring(ST.point)) or "Come-Out"
+        liveRows = {
+            { label = "Active Match", value = string.format("R%d (%d–%d) • %s • %s", ST.roundNum, ST.myScore, ST.oppScore, role, ptText) },
+        }
+    end
+    return {
+        title    = "STREET CRAPS PVP",
+        subtitle = string.format("1v1 Best-of-%d • Alternating Shooter vs. Fader", bestOf),
+        howTo    = {
+            "Commit-Reveal RNG picks the Round 1 Shooter; roles swap after every round.",
+            "Shooter rolls under Pass rules; Fader wins on Don't Pass outcomes.",
+            string.format("First to %d round wins takes the 2x escrow pot.", CFG.WIN_SCORE),
+        },
+        rules    = {
+            { label = "Format",          value = string.format("Best-of-%d (first to %d wins)", bestOf, CFG.WIN_SCORE) },
+            { label = "Shooter (Pass)",  value = "Come-Out 7/11 or hit the Point" },
+            { label = "Fader (Don't)",   value = "Come-Out 2/3 or Seven Out" },
+            { label = "Bar 12 Rule",     value = "Come-Out 12 pushes & re-rolls" },
+            { label = "Turn Timer",      value = string.format("%ds auto-roll keeps duels moving", math.floor(CFG.TURN_LIMIT_SEC)) },
+        },
+        live     = liveRows,
+    }
+end
+
 function PvPCraps:OnShow()
     self:Refresh()
 end

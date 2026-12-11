@@ -31,6 +31,17 @@ local CFG = {
     },
 }
 
+local PAYTABLE_BY_ID = {}
+for _, tier in ipairs(CFG.PAYTABLE) do
+    PAYTABLE_BY_ID[tier.id] = tier
+end
+
+local function GetScheduleTag()
+    local fh = PAYTABLE_BY_ID.FULL_HOUSE and PAYTABLE_BY_ID.FULL_HOUSE.mult or 9
+    local fl = PAYTABLE_BY_ID.FLUSH and PAYTABLE_BY_ID.FLUSH.mult or 6
+    return string.format("%d/%d", fh, fl)
+end
+
 -- Runtime State (grouped into ST)
 local ST = {
     deck             = nil,
@@ -150,25 +161,30 @@ local function EvaluatePokerHand(cards)
         return set
     end
 
+    local function TierResult(id, winSet)
+        local t = PAYTABLE_BY_ID[id]
+        return t.id, t.label, t.short, t.mult, winSet
+    end
+
     if isFlush and isStraight then
         if isRoyal then
-            return "ROYAL_FLUSH", "Royal Flush", "Royal Flush", 800, MarkAll()
+            return TierResult("ROYAL_FLUSH", MarkAll())
         end
-        return "STRAIGHT_FLUSH", "Straight Flush", "Str. Flush", 50, MarkAll()
+        return TierResult("STRAIGHT_FLUSH", MarkAll())
     elseif distinct[1].count == 4 then
-        return "FOUR_KIND", "4 of a Kind", "4 of a Kind", 25, MarkRanks(distinct[1].rank)
+        return TierResult("FOUR_KIND", MarkRanks(distinct[1].rank))
     elseif distinct[1].count == 3 and distinct[2] and distinct[2].count == 2 then
-        return "FULL_HOUSE", "Full House", "Full House", 9, MarkAll()
+        return TierResult("FULL_HOUSE", MarkAll())
     elseif isFlush then
-        return "FLUSH", "Flush", "Flush", 6, MarkAll()
+        return TierResult("FLUSH", MarkAll())
     elseif isStraight then
-        return "STRAIGHT", "Straight", "Straight", 4, MarkAll()
+        return TierResult("STRAIGHT", MarkAll())
     elseif distinct[1].count == 3 then
-        return "THREE_KIND", "3 of a Kind", "3 of a Kind", 3, MarkRanks(distinct[1].rank)
+        return TierResult("THREE_KIND", MarkRanks(distinct[1].rank))
     elseif distinct[1].count == 2 and distinct[2] and distinct[2].count == 2 then
-        return "TWO_PAIR", "Two Pair", "Two Pair", 2, MarkRanks(distinct[1].rank, distinct[2].rank)
+        return TierResult("TWO_PAIR", MarkRanks(distinct[1].rank, distinct[2].rank))
     elseif distinct[1].count == 2 and distinct[1].rank >= 11 then
-        return "JACKS_OR_BETTER", "Jacks or Better", "Jacks+", 1, MarkRanks(distinct[1].rank)
+        return TierResult("JACKS_OR_BETTER", MarkRanks(distinct[1].rank))
     end
 
     return "NONE", "No Hand", "No Hand", 0, {}
@@ -438,12 +454,36 @@ function VideoPoker:Refresh()
     UpdateCardRow()
 end
 
+function VideoPoker:GetRules()
+    local sched = GetScheduleTag()
+    local function M(id)
+        local t = PAYTABLE_BY_ID[id]
+        return t and t.mult or 0
+    end
+    return {
+        title    = "VIDEO POKER",
+        subtitle = string.format("%s Jacks or Better • 52-Card Deck", sched),
+        howTo    = {
+            "Place a bet and click Deal to receive 5 cards from a freshly shuffled 52-card deck.",
+            "Click any cards (or HOLD buttons) to keep them, then click Draw to replace the rest.",
+            "Match any qualifying hand on the paytable to win.",
+        },
+        rules    = {
+            { label = "Paytable Schedule",  value = string.format("%s Jacks or Better (1-deck shuffle)", sched) },
+            { label = "Royal / Str. Flush", value = string.format("%dx / %dx", M("ROYAL_FLUSH"), M("STRAIGHT_FLUSH")) },
+            { label = "4-Kind / Full House", value = string.format("%dx / %dx", M("FOUR_KIND"), M("FULL_HOUSE")) },
+            { label = "Flush / Straight",   value = string.format("%dx / %dx", M("FLUSH"), M("STRAIGHT")) },
+            { label = "3-Kind / 2 Pair / J+", value = string.format("%dx / %dx / %dx (Push)", M("THREE_KIND"), M("TWO_PAIR"), M("JACKS_OR_BETTER")) },
+        },
+    }
+end
+
 function VideoPoker:OnShow()
     EnsureDeck()
     if ST.currentRoundHash ~= "" then
         ns.SetHashText("Hand SHA-Seed: " .. string.sub(ST.currentRoundHash, 1, 24) .. "...")
     else
-        ns.SetHashText("Video Poker — 9/6 Jacks or Better | 52-Card Deck")
+        ns.SetHashText(string.format("Video Poker — %s Jacks or Better | 52-Card Deck", GetScheduleTag()))
     end
     VideoPoker:Refresh()
 end
@@ -542,7 +582,7 @@ function VideoPoker:Build(parent)
 
     local RulesLine1 = RulesBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     RulesLine1:SetPoint("TOP", 0, -8)
-    RulesLine1:SetText("|cffd8b4fe9/6 Jacks or Better|r")
+    RulesLine1:SetText(string.format("|cffd8b4fe%s Jacks or Better|r", GetScheduleTag()))
 
     local RulesLine2 = RulesBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     RulesLine2:SetPoint("BOTTOM", 0, 8)

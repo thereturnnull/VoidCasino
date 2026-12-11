@@ -28,9 +28,11 @@ local state = {
     ticker        = nil,
     panels        = {},
     anchor        = nil,
-    activePopover = nil,
-    popoverAnchor = nil,
-    closeTimer    = 0,
+    activePopover  = nil,
+    popoverAnchor  = nil,
+    previewPopover = nil,
+    previewAnchor  = nil,
+    closeTimer     = 0,
     closeFromLvl  = nil,
     panelSpecs    = {}, -- [level] = { itemsOrFn, minWidth, parentRow }
 }
@@ -111,15 +113,36 @@ end
 function Menus.CloseAll()
     CancelCloseTimer()
     HidePanelsFrom(1)
-    if state.activePopover then
-        state.activePopover:Hide()
+    local prevPop = state.activePopover
+    if prevPop then
+        prevPop:Hide()
         state.activePopover = nil
     end
     state.popoverAnchor = nil
+    local prevPreview = state.previewPopover
+    if prevPreview then
+        prevPreview:Hide()
+        state.previewPopover = nil
+    end
+    state.previewAnchor = nil
     state.anchor = nil
     if state.backdrop then
         state.backdrop:Hide()
     end
+    if prevPop and prevPop.onClose then
+        prevPop:onClose()
+    end
+    if prevPreview and prevPreview ~= prevPop and prevPreview.onPreviewClose then
+        prevPreview:onPreviewClose()
+    end
+end
+
+function Menus.HasActiveModal()
+    return (state.backdrop and state.backdrop:IsShown()) and true or false
+end
+
+function Menus.IsPopoverPinned(popoverFrame)
+    return (popoverFrame ~= nil and state.activePopover == popoverFrame and popoverFrame:IsShown()) and true or false
 end
 
 function Menus.IsOpenFor(anchorFrame)
@@ -480,6 +503,8 @@ function Menus.OpenPopover(popoverFrame, anchorFrame, opts)
     if not popoverFrame then return end
     opts = opts or {}
     Menus.CloseAll()
+    state.previewPopover = nil
+    state.previewAnchor = nil
     local bd = EnsureBackdrop()
     bd:Show()
 
@@ -500,6 +525,45 @@ function Menus.OpenPopover(popoverFrame, anchorFrame, opts)
 
     state.activePopover = popoverFrame
     state.popoverAnchor = anchorFrame
+end
+
+function Menus.ClosePreviewPopover(popoverFrame)
+    local prev = state.previewPopover
+    if prev and (not popoverFrame or prev == popoverFrame) then
+        prev:Hide()
+        state.previewPopover = nil
+        state.previewAnchor = nil
+        if prev.onPreviewClose then
+            prev:onPreviewClose()
+        end
+    end
+end
+
+function Menus.OpenPreviewPopover(popoverFrame, anchorFrame, opts)
+    if not popoverFrame or Menus.HasActiveModal() then return false end
+    opts = opts or {}
+    if state.previewPopover and state.previewPopover ~= popoverFrame then
+        Menus.ClosePreviewPopover(state.previewPopover)
+    end
+
+    popoverFrame:SetFrameStrata("DIALOG")
+    popoverFrame:SetFrameLevel(CFG.POPOVER_LEVEL)
+    popoverFrame:SetClampedToScreen(true)
+    popoverFrame:ClearAllPoints()
+    if anchorFrame then
+        if opts.align == "RIGHT" then
+            popoverFrame:SetPoint("TOPRIGHT", anchorFrame, "BOTTOMRIGHT", 0, -4)
+        else
+            popoverFrame:SetPoint("TOPLEFT", anchorFrame, "BOTTOMLEFT", 0, -4)
+        end
+    else
+        popoverFrame:SetPoint("CENTER")
+    end
+    popoverFrame:Show()
+
+    state.previewPopover = popoverFrame
+    state.previewAnchor = anchorFrame
+    return true
 end
 
 function Menus.TogglePopover(popoverFrame, anchorFrame, opts)
